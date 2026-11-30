@@ -79,7 +79,7 @@ func NewLinstorResourcesWatcher(
 ) error {
 	cl := mgr.GetClient()
 
-	log.Named("NewLinstorResourcesWatcher").Info(fmt.Sprintf("the controller %s starts the work", linstorResourcesWatcherCtrlName))
+	log.Named("NewLinstorResourcesWatcher").Info(fmt.Sprintf("registering controller %s", linstorResourcesWatcherCtrlName))
 
 	return mgr.Add(&periodicLeaderRunnable{interval: time.Second * time.Duration(interval), reconcile: func(ctx context.Context) {
 		log := log.Named("NewLinstorResourcesWatcher")

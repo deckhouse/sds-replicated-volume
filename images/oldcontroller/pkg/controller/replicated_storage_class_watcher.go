@@ -49,7 +49,7 @@ func RunReplicatedStorageClassWatcher(
 ) error {
 	cl := mgr.GetClient()
 
-	log.Named("RunReplicatedStorageClassWatcher").Info(fmt.Sprintf("the controller %s starts the work", ReplicatedStorageClassWatcherCtrlName))
+	log.Named("RunReplicatedStorageClassWatcher").Info(fmt.Sprintf("registering controller %s", ReplicatedStorageClassWatcherCtrlName))
 
 	return mgr.Add(&periodicLeaderRunnable{interval: time.Second * time.Duration(interval), reconcile: func(ctx context.Context) {
 		log := log.Named("RunReplicatedStorageClassWatcher")
