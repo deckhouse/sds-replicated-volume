@@ -1,0 +1,16 @@
+date: "2026-11-30"
+
+summary: "Поды `agent`, `csi-controller` и `csi-node` нового control plane (управляющего слоя) отдают метрики без контейнера `kube-rbac-proxy`, а контейнер `webhooks` больше не теряет внутренние сообщения controller-runtime и клиента Kubernetes."
+
+highlights:
+  - "В новом control plane агент и CSI-драйвер сами отдают метрики по HTTPS и проверяют каждый запрос Prometheus так же, как это делал `kube-rbac-proxy`, поэтому в подах `agent`, `csi-controller` и `csi-node` на один контейнер меньше; порты, PodMonitor, имена метрик и права Prometheus не меняются."
+  - "Сообщения controller-runtime и клиента Kubernetes в контейнере `webhooks`, например предупреждения API, пишутся в его лог в том же формате, что и остальные его сообщения."
+
+improvements:
+  - "В DaemonSet `agent`, а также в Deployment `csi-controller` и DaemonSet `csi-node` нового control plane больше нет контейнера `kube-rbac-proxy`: агент и CSI-драйвер сами отдают метрики по HTTPS и проверяют доступ к `prometheus-metrics` при каждом сборе через TokenReview и SubjectAccessReview, как это делал прокси. Порты, PodMonitor, имена метрик и права Prometheus не изменились; в каждом поде на один контейнер меньше, это около 20–30 МиБ на каждом узле с агентом и в каждом CSI-поде. Контейнер `kube-rbac-proxy-drbd` перед drbd-reactor остаётся."
+
+fixes:
+  - "Контейнер `webhooks` больше не отбрасывает внутренние сообщения controller-runtime и клиента Kubernetes, например предупреждения API, а пишет их в свой лог в том же формате, что и остальные его сообщения."
+
+upgrade_notes:
+  - "При обновлении модуля поды `agent` и `csi-node` на всех узлах и поды `csi-controller` пересоздаются."

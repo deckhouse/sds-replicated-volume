@@ -19,12 +19,3 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
-
-fixes:
-  - "Контейнер `webhooks` больше не отбрасывает внутренние сообщения controller-runtime и клиента Kubernetes, например предупреждения API, а пишет их в свой лог в том же формате, что и остальные его сообщения."
-
-improvements:
-  - "В DaemonSet `agent`, а также в Deployment `csi-controller` и DaemonSet `csi-node` нового control plane больше нет контейнера `kube-rbac-proxy`: агент и CSI-драйвер сами отдают метрики по HTTPS и проверяют доступ к `prometheus-metrics` при каждом сборе через TokenReview и SubjectAccessReview, как это делал прокси. Порты, PodMonitor, имена метрик и права Prometheus не изменились; в каждом поде на один контейнер меньше, это около 20–30 МиБ на каждом узле с агентом и в каждом CSI-поде. Контейнер `kube-rbac-proxy-drbd` перед drbd-reactor остаётся."
-
-upgrade_notes:
-  - "При обновлении модуля поды `agent` и `csi-node` на всех узлах и поды `csi-controller` пересоздаются."
