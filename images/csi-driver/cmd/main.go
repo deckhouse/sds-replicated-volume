@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,7 +28,9 @@ import (
 	v1 "k8s.io/api/core/v1"
 	sv1 "k8s.io/api/storage/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	"github.com/deckhouse/sds-common-lib/kubeclient"
 	"github.com/deckhouse/sds-common-lib/logger"
@@ -35,6 +38,7 @@ import (
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/csi-driver/config"
 	"github.com/deckhouse/sds-replicated-volume/images/csi-driver/driver"
+	"github.com/deckhouse/sds-replicated-volume/images/csi-driver/internal/metricsauth"
 )
 
 func healthHandler(log logger.Logger) http.HandlerFunc {
@@ -109,6 +113,32 @@ func run() int {
 	if err != nil {
 		log.Error("create NewDriver", logger.Err(err))
 		return 1
+	}
+
+	if cfgParams.MetricsBindAddress != "" {
+		target, err := metricsauth.TargetFromEnv()
+		if err != nil {
+			log.Error("read the metrics authorization target", logger.Err(err))
+			return 1
+		}
+		if target.Enabled() {
+			kubeConfig, err := ctrlconfig.GetConfig()
+			if err != nil {
+				log.Error("get the kubernetes config for the metrics authorization", logger.Err(err))
+				return 1
+			}
+			cs, err := kubernetes.NewForConfig(kubeConfig)
+			if err != nil {
+				log.Error("create the kubernetes clientset for the metrics authorization", logger.Err(err))
+				return 1
+			}
+			auth, err := metricsauth.New(cs, target, slog.New(log.Handler()))
+			if err != nil {
+				log.Error("set up the metrics authorization", logger.Err(err))
+				return 1
+			}
+			drv.AuthorizeMetrics(auth)
+		}
 	}
 
 	if err := drv.Run(ctx); err != nil {

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	kuberbacauth "github.com/deckhouse/deckhouse/pkg/kube-rbac-auth"
 	metricsstorage "github.com/deckhouse/deckhouse/pkg/metrics-storage"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -76,8 +77,9 @@ type Driver struct {
 	// metricsStorage and metricsBindAddress are set together, from
 	// METRICS_BIND_ADDRESS. When they are, every HTTP endpoint of the driver is
 	// served on that one address and nothing listens on address.
-	metricsStorage     metricsstorage.Storage
-	metricsBindAddress string
+	metricsStorage       metricsstorage.Storage
+	metricsBindAddress   string
+	metricsAuthorization *kuberbacauth.Middleware
 
 	readyMu      sync.Mutex // protects ready
 	ready        bool
@@ -132,6 +134,10 @@ func NewDriver(
 	}
 
 	return d, nil
+}
+
+func (d *Driver) AuthorizeMetrics(m *kuberbacauth.Middleware) {
+	d.metricsAuthorization = m
 }
 
 func (d *Driver) Run(ctx context.Context) error {

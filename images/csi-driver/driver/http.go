@@ -20,9 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
+
+	kuberbacauth "github.com/deckhouse/deckhouse/pkg/kube-rbac-auth"
 
 	"github.com/deckhouse/sds-common-lib/monitoring"
 )
@@ -67,6 +70,15 @@ func (d *Driver) endpointHandler() http.Handler {
 // served, so a port that is taken fails the driver instead of being logged
 // from a background goroutine.
 func (d *Driver) serveEndpoints(ctx context.Context, addr string) error {
+	if d.metricsAuthorization != nil {
+		d.log.Info("serving the driver's HTTP endpoints over HTTPS with authorized metrics", "address", addr)
+		return kuberbacauth.ListenAndServeTLS(ctx, kuberbacauth.ServerConfig{
+			Address:         addr,
+			Handler:         d.metricsAuthorization.Handler(d.endpointHandler()),
+			ShutdownTimeout: httpShutdownTimeout,
+			Logger:          slog.New(d.log.Handler()),
+		})
+	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)

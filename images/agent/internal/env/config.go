@@ -37,10 +37,9 @@ const (
 	// defaults are different for each app, do not merge them.
 	//
 	// Loopback and not ":4269"/":4270": the agent runs in a hostNetwork pod, where an
-	// address without a host publishes both endpoints on every node interface --
-	// including the metrics endpoint the kube-rbac-proxy in the same pod exists to
-	// gate. The drbd-reactor exporter next door already binds 127.0.0.1 for that
-	// reason.
+	// address without a host publishes both endpoints on every node interface. The
+	// chart moves the metrics to the node address only together with their
+	// authorization. The drbd-reactor exporter next door binds 127.0.0.1 too.
 	DefaultHealthProbeBindAddress = "127.0.0.1:4269"
 	DefaultMetricsBindAddress     = "127.0.0.1:4270"
 )

@@ -3,7 +3,7 @@
 {{- /*
   Reaching the CSI operation metrics means holding "get" on the prometheus-metrics
   subresource of the workload that serves them. Only the Prometheus scraper is given
-  it; the kube-rbac-proxy in each pod checks it on every scrape.
+  it; the driver in each pod checks it on every scrape.
 
   Two rules, because the two pods are two workloads: the CSI controller is a
   Deployment and the CSI node is a DaemonSet.

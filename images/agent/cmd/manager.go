@@ -39,6 +39,7 @@ import (
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/internal/capabilities"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/internal/controllers"
+	"github.com/deckhouse/sds-replicated-volume/images/agent/internal/metricsauth"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/internal/scheme"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/pkg/drbdutils"
 )
@@ -91,9 +92,9 @@ func newManager(
 		BaseContext:            func() context.Context { return ctx },
 		Logger:                 log.GetLogger(),
 		HealthProbeBindAddress: cfg.HealthProbeBindAddress(),
-		Metrics: server.Options{
+		Metrics: metricsauth.Apply(server.Options{
 			BindAddress: cfg.MetricsBindAddress(),
-		},
+		}, metricsauth.TargetFromEnv()),
 		Cache: cache.Options{
 			DefaultTransform: cache.TransformStripManagedFields(),
 			ByObject: map[client.Object]cache.ByObject{

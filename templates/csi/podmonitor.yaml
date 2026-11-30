@@ -3,7 +3,7 @@
 {{- /*
   A PodMonitor and not a ServiceMonitor: helm_lib_csi_controller_manifests renders no
   Service for this Deployment, so there is nothing for a ServiceMonitor to select. The
-  port is the kube-rbac-proxy's -- the driver keeps its endpoint on 127.0.0.1.
+  port is the driver's own, served over HTTPS behind an authorization check.
 */ -}}
 ---
 apiVersion: monitoring.coreos.com/v1

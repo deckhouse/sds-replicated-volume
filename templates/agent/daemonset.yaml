@@ -32,7 +32,6 @@ spec:
       maxAllowed:
         cpu: 200m
         memory: 100Mi
-    {{- include "helm_lib_vpa_kube_rbac_proxy_resources" . | nindent 4 }}
     - containerName: drbd-prometheus-exporter
       minAllowed:
         {{- include "drbd_prometheus_exporter_agent_resources" . | nindent 8 }}
@@ -122,19 +121,23 @@ spec:
             value: "{{ $.Values.sdsReplicatedVolume.drbdPortRange.maxPort }}"
           - name: LOG_LEVEL
             value: {{ include "helm_lib_module_controller_log_level" (list . "sdsReplicatedVolume") | quote }}
-          # The pod is hostNetwork, so an address without a host binds the agent's
-          # metrics on every node interface -- past the kube-rbac-proxy in this same
-          # pod, whose whole purpose is to gate that endpoint. Loopback is what the
-          # proxy forwards to.
-          #
-          # Note what loopback does and does not buy here: in hostNetwork it is the
-          # NODE's loopback, so the endpoint is unreachable from off the node but stays
-          # open, unauthenticated, to anything running in the node's network namespace.
-          # That is acceptable for these metrics and is not a place to put anything else.
+          - name: POD_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.podIP
           - name: METRICS_BIND_ADDRESS
-            value: "127.0.0.1:4270"
+            value: "$(POD_IP):4215"
+          - name: METRICS_AUTHORIZATION_NAMESPACE
+            value: d8-{{ .Chart.Name }}
+          - name: METRICS_AUTHORIZATION_DAEMONSET
+            value: agent
           - name: HEALTH_PROBE_BIND_ADDRESS
             value: "127.0.0.1:4269"
+        ports:
+          - containerPort: 4215
+            hostPort: 4215
+            name: prometheus
+            protocol: TCP
         securityContext:
           privileged: true
           readOnlyRootFilesystem: true
@@ -156,62 +159,6 @@ spec:
             {{- if not (include "helm_lib_api_version_exists" (list . "autoscaling.k8s.io/v1/VerticalPodAutoscaler")) }}
               {{- include "sds_replicated_volume_agent_resources" . | nindent 12 }}
             {{- end }}
-      - name: kube-rbac-proxy
-        image: {{ include "helm_lib_module_common_image" (list . "kubeRbacProxy") }}
-        imagePullPolicy: IfNotPresent
-        terminationMessagePath: /dev/termination-log
-        terminationMessagePolicy: File
-        args:
-          - --secure-listen-address=$(KUBE_RBAC_PROXY_LISTEN_ADDRESS):4215
-          - --v=2
-          - --logtostderr=true
-          - --stale-cache-interval=1h30m
-          - "--livez-path=/livez"
-        {{- /* Declared on this container and not on the agent: 4215 is the proxy's
-               listener, and the PodMonitor next to this file selects it by name. */}}
-        ports:
-          - containerPort: 4215
-            hostPort: 4215
-            name: prometheus
-            protocol: TCP
-        env:
-          - name: KUBE_RBAC_PROXY_LISTEN_ADDRESS
-            valueFrom:
-              fieldRef:
-                apiVersion: v1
-                fieldPath: status.podIP
-          - name: KUBE_RBAC_PROXY_CONFIG
-            value: |
-              excludePaths:
-              - /livez
-              upstreams:
-              - upstream: http://127.0.0.1:4270
-                path: /
-                authorization:
-                  resourceAttributes:
-                    namespace: d8-{{ .Chart.Name }}
-                    apiGroup: apps
-                    apiVersion: v1
-                    resource: daemonsets
-                    subresource: prometheus-metrics
-                    name: agent
-        livenessProbe:
-          httpGet:
-            path: /livez
-            port: 4215
-            scheme: HTTPS
-        readinessProbe:
-          httpGet:
-            path: /livez
-            port: 4215
-            scheme: HTTPS
-        resources:
-          requests:
-            {{- include "helm_lib_module_ephemeral_storage_only_logs" . | nindent 12 }}
-            {{- if not (include "helm_lib_api_version_exists" (list . "autoscaling.k8s.io/v1/VerticalPodAutoscaler")) }}
-              {{- include "helm_lib_container_kube_rbac_proxy_resources" . | nindent 12 }}
-            {{- end }}
-        {{- include "helm_lib_module_container_security_context_pss_restricted_flexible" (dict "ro" true "seccompProfile" true) | nindent 8 }}
       - name: drbd-prometheus-exporter
         image: {{ include "helm_lib_module_image" (list . "drbdReactor") }}
         imagePullPolicy: IfNotPresent
