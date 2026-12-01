@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -158,7 +160,10 @@ func runLinstorResourcesReconcile(
 		resMap[name] = res
 	}
 
-	ReconcileParams(ctx, log, cl, lc, scMap, rdMap, rgMap, pvList)
+	if err := ReconcileParams(ctx, log, cl, lc, scMap, rdMap, rgMap, pvList); err != nil {
+		log.Error("unable to reconcile LINSTOR resource parameters", logger.Err(err))
+		return
+	}
 	ReconcileTieBreaker(ctx, log, lc, rdMap, rgMap, resMap)
 	ReconcilePVReplicas(ctx, log, cl, lc, rdMap, rgMap, resMap, pvList)
 }
@@ -172,12 +177,15 @@ func ReconcileParams(
 	rds map[string]lapi.ResourceDefinitionWithVolumeDefinition,
 	rgs map[string]lapi.ResourceGroup,
 	pvs []*core.PersistentVolume,
-) {
+) error {
 	log = log.Named("ReconcileParams")
 
 	log.Info("starts work")
 
 	for _, pv := range pvs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sc := scs[pv.Spec.StorageClassName]
 		rd := rds[pv.Name]
 		RGName := rd.ResourceGroupName
@@ -197,11 +205,17 @@ func ReconcileParams(
 				err := setQuorumMinimumRedundancy(ctx, lc, sc.Parameters[QuorumMinimumRedundancyWithPrefixSCKey], rg.Name)
 
 				if err != nil {
+					if isLinstorTransportError(err) {
+						return err
+					}
 					log.Error(fmt.Sprintf("unable to set the quorum-minimum-redundancy value, name: %s", pv.Name), logger.Err(err))
 					labelsToAdd = map[string]string{unableToSetQuorumMinimumRedundancyLabel: "true"}
 				} else {
 					rgWithNewValue, err := lc.ResourceGroups.Get(ctx, rg.Name)
 					if err != nil {
+						if isLinstorTransportError(err) {
+							return err
+						}
 						log.Error(fmt.Sprintf("unable to get the Resource Group, name: %s", rg.Name), logger.Err(err))
 					} else {
 						rgs[RGName] = rgWithNewValue
@@ -230,10 +244,19 @@ func ReconcileParams(
 			setLabelsIfNeeded(ctx, log, cl, pv, nil)
 		}
 
-		setQuorumIfNeeded(ctx, log, lc, sc, rd)
+		if err := setQuorumIfNeeded(ctx, log, lc, sc, rd); isLinstorTransportError(err) {
+			return err
+		}
 	}
 
 	log.Info("ends work")
+	return nil
+}
+
+func isLinstorTransportError(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) || errors.Is(err, io.EOF) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func ReconcilePVReplicas(
@@ -691,7 +714,7 @@ func setLabelsIfNeeded(
 	}
 }
 
-func setQuorumIfNeeded(ctx context.Context, log logger.Logger, lc *lapi.Client, sc v1.StorageClass, rd lapi.ResourceDefinitionWithVolumeDefinition) {
+func setQuorumIfNeeded(ctx context.Context, log logger.Logger, lc *lapi.Client, sc v1.StorageClass, rd lapi.ResourceDefinitionWithVolumeDefinition) error {
 	log = log.Named("setQuorumIfNeeded")
 
 	rdPropQuorum := rd.Props[quorumWithPrefixRDKey]
@@ -707,6 +730,8 @@ func setQuorumIfNeeded(ctx context.Context, log logger.Logger, lc *lapi.Client, 
 		})
 		if err != nil {
 			log.Error(fmt.Sprintf("unable to set the quorum value for Resource Definition %s", rd.Name), logger.Err(err))
+			return err
 		}
 	}
+	return nil
 }
