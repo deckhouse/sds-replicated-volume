@@ -328,7 +328,6 @@ storage.deckhouse.io/sds-replicated-volume-node: ""
 {{- $csiNodeConfig := dict }}
 {{- $_ := set $csiNodeConfig "nodeImage" $csiNodeImage }}
 {{- $_ := set $csiNodeConfig "driverFQDN" "replicated.csi.storage.deckhouse.io" }}
-{{- $_ := set $csiNodeConfig "livenessProbePort" 4262 }}
 {{- $_ := set $csiNodeConfig "setSysAdminCapability" true }}
 {{- $_ := set $csiNodeConfig "serviceAccount" "csi" }}
 {{- $_ := set $csiNodeConfig "additionalNodeArgs" (include "csi_node_args" . | fromYamlArray) }}
@@ -351,7 +350,6 @@ storage.deckhouse.io/sds-replicated-volume-node: ""
 {{- $csiNodeConfig := dict }}
 {{- $_ := set $csiNodeConfig "nodeImage" $csiNodeImage }}
 {{- $_ := set $csiNodeConfig "driverFQDN" "replicated.csi.storage.deckhouse.io" }}
-{{- $_ := set $csiNodeConfig "livenessProbePort" 4262 }}
 {{- $_ := set $csiNodeConfig "setSysAdminCapability" true }}
 {{- $_ := set $csiNodeConfig "serviceAccount" "csi" }}
 {{- $_ := set $csiNodeConfig "additionalNodeArgs" (include "csi_node_args" . | fromYamlArray) }}
