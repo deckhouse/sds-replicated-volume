@@ -1,6 +1,7 @@
 module github.com/deckhouse/sds-replicated-volume/images/linstor-migrator
 
 go 1.27.4
+
 replace github.com/deckhouse/sds-replicated-volume/api => ../../api
 
 require (
@@ -12,7 +13,7 @@ require (
 	k8s.io/apiextensions-apiserver v0.35.0
 	k8s.io/apimachinery v0.35.2
 	k8s.io/client-go v0.35.1
-	k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2
+	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab
 	sigs.k8s.io/controller-runtime v0.23.3
 	sigs.k8s.io/yaml v1.6.0
 )

@@ -17,8 +17,8 @@ github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ3
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20260825165152-c9d98f54c23d h1:TTMMMt2vuviiCiaaZ7kmLT+KoeQGJebxKKLjtRDnEPM=
-github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20260825165152-c9d98f54c23d/go.mod h1:lSMhAm8WqUrz+0B/vewKSkH/OZiRMitmnrad1feAt4I=
+github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20261128060633-c8b5143faf8b h1:HSH+Ynf15yJPz1s+TxYBcxvQ4btQe8tyWasOKDyPDfI=
+github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20261128060633-c8b5143faf8b/go.mod h1:lSMhAm8WqUrz+0B/vewKSkH/OZiRMitmnrad1feAt4I=
 github.com/fatih/color v1.18.0 h1:S8gINlzdQ840/4pfAwic/ZE0djQEH3wM94VfqLTZcOM=
 github.com/fatih/color v1.18.0/go.mod h1:4FelSpRwEGDpQ12mAdzqdOukCy4u8WUtOY6lkT/6HfU=
 github.com/felixge/httpsnoop v1.0.4 h1:NFTV2Zj1bL4mc9sqWACXbQFVBBg2W3GPvqp8/ESS2Wg=
