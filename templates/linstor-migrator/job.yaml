@@ -12,7 +12,7 @@ spec:
   template:
     metadata:
       {{- include "helm_lib_module_labels" (list . (dict "app" "control-plane-migrator")) | nindent 6 }}
-        {{- if .Values.global.enabledModules | has "admission-policy-engine" }}
+        {{- if include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException") }}
         security.deckhouse.io/security-policy-exception: control-plane-migrator
         {{- end }}
     spec:

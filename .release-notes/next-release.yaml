@@ -19,3 +19,6 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
+
+fixes:
+  - "The agent, LINSTOR controller, LINSTOR node and migrator SecurityPolicyException is rendered only when the `deckhouse.io/v1alpha1` SecurityPolicyException API exists. On Deckhouse 1.72 and 1.73 with admission-policy-engine enabled, the module rendered it although that release has no such CRD, and the module release failed with `no matches for kind \"SecurityPolicyException\"`."

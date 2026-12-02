@@ -93,7 +93,7 @@ spec:
       namespace: d8-{{ .Chart.Name }}
       labels:
         app: linstor-node
-        {{- if .Values.global.enabledModules | has "admission-policy-engine" }}
+        {{- if include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException") }}
         security.deckhouse.io/security-policy-exception: linstor-node
         {{- end }}
       annotations:

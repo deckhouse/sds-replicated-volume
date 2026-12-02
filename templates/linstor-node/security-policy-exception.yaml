@@ -1,4 +1,4 @@
-{{- if and (not .Values.sdsReplicatedVolume.internal.newControlPlane) (.Values.global.enabledModules | has "admission-policy-engine") }}
+{{- if and (not .Values.sdsReplicatedVolume.internal.newControlPlane) (include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException")) }}
 ---
 apiVersion: deckhouse.io/v1alpha1
 kind: SecurityPolicyException
