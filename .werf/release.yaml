@@ -90,3 +90,11 @@ import:
       - version.json
       - changelog.yaml
       - module.yaml
+  - image: docs-generator
+    add: /docs/RELEASE_NOTES.md
+    to: /docs/RELEASE_NOTES.md
+    after: install
+  - image: docs-generator
+    add: /docs/RELEASE_NOTES.ru.md
+    to: /docs/RELEASE_NOTES.ru.md
+    after: install
