@@ -76,24 +76,17 @@ func NewLinstorResourcesWatcher(
 	lc *lapi.Client,
 	interval int,
 	log logger.Logger,
-) {
+) error {
 	cl := mgr.GetClient()
-	ctx := context.Background()
 
 	log.Named("NewLinstorResourcesWatcher").Info(fmt.Sprintf("the controller %s starts the work", linstorResourcesWatcherCtrlName))
 
-	go func() {
+	return mgr.Add(&periodicLeaderRunnable{interval: time.Second * time.Duration(interval), reconcile: func(ctx context.Context) {
 		log := log.Named("NewLinstorResourcesWatcher")
-
-		for {
-			time.Sleep(time.Second * time.Duration(interval))
-			log.Info("starts reconcile")
-
-			runLinstorResourcesReconcile(ctx, log, cl, lc)
-
-			log.Info("ends reconcile")
-		}
-	}()
+		log.Info("starts reconcile")
+		runLinstorResourcesReconcile(ctx, log, cl, lc)
+		log.Info("ends reconcile")
+	}})
 }
 
 func runLinstorResourcesReconcile(
