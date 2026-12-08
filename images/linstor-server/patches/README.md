@@ -44,3 +44,7 @@ the client against unknown fields elsewhere.
 Drop the jre-11-headless and tzdata-java requirements
 
 OpenJDK 11 is imported into the image from the container-base openjdk-11.0.31 image instead of the ALT java-11-openjdk-headless package, so the rpm dependency on a jre package cannot be satisfied. OpenJDK ships its own tzdb.dat, so tzdata-java is not needed either.
+
+### 006-fix-k8s-props-persistence.patch
+
+Сохраняет новое значение существующего свойства в Kubernetes CRD. Драйвер свойств передаёт прежнее значение в записи и новое отдельным аргументом, а Kubernetes-драйвер сериализует запись целиком; для Kubernetes передаём запись с новым значением. Контракты SQL и etcd сохраняются.
