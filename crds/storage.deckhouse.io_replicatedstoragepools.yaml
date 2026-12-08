@@ -68,6 +68,7 @@ spec:
                   Only meaningful with the new control-plane.
 
                   EligibleNodesPolicy defines policies for managing eligible nodes.
+
                   Always present with defaults.
                 properties:
                   notReadyGracePeriod:
@@ -88,8 +89,8 @@ spec:
                   The list of LVMVolumeGroup resources whose Volume Groups/Thin-pools are used to create
                   Storage Pools in the LINSTOR backend.
 
-                  > Note that every LVMVolumeGroup resource must have the same type (Thin/Thick) as specified
-                  > in the 'spec.type' field.
+                  > **Caution.** Every LVMVolumeGroup resource must have the same type (Thin/Thick) as specified
+                  > in the `spec.type` field.
 
                   > The field is immutable after creation; to add LVMVolumeGroups, recreate the resource.
                 items:
@@ -121,6 +122,7 @@ spec:
                   Only meaningful with the new control-plane.
 
                   NodeLabelSelector filters nodes eligible for storage pool participation.
+
                   Only nodes matching this selector can store data.
                   If not specified, all nodes with matching LVMVolumeGroups are candidates.
                 properties:
@@ -204,9 +206,11 @@ spec:
                   rule: self.all(n, n == 'Internal' || (size(n) <= 253 && n.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')))
               type:
                 description: |-
-                  Defines the volumes type. Might be:
-                  - LVM (for Thick)
-                  - LVMThin (for Thin)
+                  Defines the volumes type.
+
+                  Might be:
+                  - `LVM`: For Thick.
+                  - `LVMThin`: For Thin.
                 enum:
                 - LVM
                 - LVMThin
@@ -248,6 +252,8 @@ spec:
               storage pool.
             properties:
               conditions:
+                description: List of conditions that reflect the current state of
+                  the resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -381,6 +387,7 @@ spec:
               message:
                 description: |-
                   Message is a human-readable description of the current phase.
+
                   Mirrors the Ready condition message.
                 type: string
               phase:

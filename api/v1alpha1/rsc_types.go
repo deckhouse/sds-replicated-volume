@@ -201,8 +201,8 @@ type ReplicatedStorageClassSpec struct {
 	// +optional
 	Storage *ReplicatedStorageClassStorage `json:"storage,omitempty"`
 	// The reclaim policy of the StorageClass. Might be:
-	// - Delete (if the PersistentVolumeClaim is deleted, the PersistentVolume is deleted with it)
-	// - Retain (if the PersistentVolumeClaim is deleted, the PersistentVolume stays intact in the Released phase)
+	// - `Delete`: If the PersistentVolumeClaim is deleted, the PersistentVolume is deleted with it.
+	// - `Retain`: If the PersistentVolumeClaim is deleted, the PersistentVolume stays intact in the Released phase.
 	//
 	// > In the LINSTOR control-plane the field is immutable after creation. In the new
 	// > control-plane the StorageClass is recreated with the new policy.
@@ -235,10 +235,10 @@ type ReplicatedStorageClassSpec struct {
 	// guaranteedMinimumDataRedundancy instead; the field is mutually exclusive with them.
 	//
 	// The Storage class's replication mode. Might be:
-	// - None — replication is disabled; the data exists in a single copy.
-	// - Availability — the volume stays readable and writable even if one of its replicas becomes unavailable. The data is stored in two copies on different nodes. **Important:** this mode does not guarantee data consistency and may lead to split brain and data loss if the network connectivity between nodes is disrupted. Recommended only for non-critical data and applications that do not require high reliability and data integrity.
-	// - Consistency — 2 replicas with consistency guarantees; requires both replicas for IO. Supported only in the new control-plane.
-	// - ConsistencyAndAvailability — the volume stays readable and writable even if one of its replicas becomes unavailable. The data is stored in three copies on different nodes. This mode protects against data loss when two nodes holding volume replicas fail and guarantees data consistency. However, if two replicas are lost, the volume switches to suspend-io mode.
+	// - `None`: Replication is disabled; the data exists in a single copy.
+	// - `Availability`: The volume stays readable and writable even if one of its replicas becomes unavailable. The data is stored in two copies on different nodes. **Important:** this mode does not guarantee data consistency and may lead to split brain and data loss if the network connectivity between nodes is disrupted. Recommended only for non-critical data and applications that do not require high reliability and data integrity.
+	// - `Consistency`: 2 replicas with consistency guarantees; requires both replicas for IO. Supported only in the new control-plane.
+	// - `ConsistencyAndAvailability`: The volume stays readable and writable even if one of its replicas becomes unavailable. The data is stored in three copies on different nodes. This mode protects against data loss when two nodes holding volume replicas fail and guarantees data consistency. However, if two replicas are lost, the volume switches to suspend-io mode.
 	//
 	// Mapping to failuresToTolerate/guaranteedMinimumDataRedundancy (in the new control-plane):
 	//   None                       → failuresToTolerate=0, guaranteedMinimumDataRedundancy=0
@@ -280,10 +280,10 @@ type ReplicatedStorageClassSpec struct {
 	// +optional
 	GuaranteedMinimumDataRedundancy *byte `json:"guaranteedMinimumDataRedundancy,omitempty"`
 	// The volume access mode. Might be:
-	// - Local — pods cannot be created on nodes that have no local replica of the volume used by the pod.
-	// - EventuallyLocal — the volume is created right after the pod appears and is assigned a node. The pod's topology settings are taken into account on initial creation, and a local replica is created on the pod's node where possible. If the pod is created on a node without a local replica, it is attached to the existing replicas over the network, and after 30 minutes a local replica starts being created on that node, which copies all volume data over the network from the other replicas.
-	// - PreferablyLocal — the same as EventuallyLocal, except that a pod created on a node without a local replica stays attached to the replicas over the network permanently (no local replica is created on that node).
-	// - Any — the volume is created before the pod appears and can be placed on any available node regardless of the topology settings of the pod that will use it. A pod created on a node without a local replica stays attached to the replicas over the network permanently.
+	// - `Local`: Pods cannot be created on nodes that have no local replica of the volume used by the pod.
+	// - `EventuallyLocal`: The volume is created right after the pod appears and is assigned a node. The pod's topology settings are taken into account on initial creation, and a local replica is created on the pod's node where possible. If the pod is created on a node without a local replica, it is attached to the existing replicas over the network, and after 30 minutes a local replica starts being created on that node, which copies all volume data over the network from the other replicas.
+	// - `PreferablyLocal`: The same as EventuallyLocal, except that a pod created on a node without a local replica stays attached to the replicas over the network permanently (no local replica is created on that node).
+	// - `Any`: The volume is created before the pod appears and can be placed on any available node regardless of the topology settings of the pod that will use it. A pod created on a node without a local replica stays attached to the replicas over the network permanently.
 	//
 	// > Note that the default Volume Access mode is 'PreferablyLocal'.
 	//
@@ -294,11 +294,11 @@ type ReplicatedStorageClassSpec struct {
 	// +kubebuilder:default:=PreferablyLocal
 	VolumeAccess ReplicatedStorageClassVolumeAccess `json:"volumeAccess,omitempty"`
 	// The topology settings for the volumes in the created Storage class. Might be:
-	// - TransZonal — replicas of the volumes will be created in different zones (one replica per zone).
+	// - `TransZonal`: Replicas of the volumes will be created in different zones (one replica per zone).
 	//   To use this topology, the available zones must be specified in the 'zones' param, and the cluster nodes must have the topology.kubernetes.io/zone=<zone name> label.
-	// - Zonal — all replicas of the volumes are created in the same zone that the scheduler selected to place the pod using this volume.
+	// - `Zonal`: All replicas of the volumes are created in the same zone that the scheduler selected to place the pod using this volume.
 	//   Recommended when the latency between zones is high and/or the bandwidth is low.
-	// - Ignored — the topology information will not be used to place replicas of the volumes.
+	// - `Ignored`: The topology information will not be used to place replicas of the volumes.
 	//   The replicas can be placed on any available nodes, with the restriction: no more than one replica of a given volume on one node.
 	//   Required when replication is 'None'.
 	//
@@ -407,8 +407,8 @@ type ReplicatedStorageClassSpec struct {
 // +kubebuilder:object:generate=true
 type ReplicatedStorageClassStorage struct {
 	// Type defines the volumes type. Might be:
-	// - LVM (for Thick)
-	// - LVMThin (for Thin)
+	// - `LVM`: For Thick.
+	// - `LVMThin`: For Thin.
 	// +kubebuilder:validation:Enum=LVM;LVMThin
 	Type ReplicatedStoragePoolType `json:"type"`
 
@@ -655,6 +655,7 @@ func (t ReplicatedStorageClassEligibleNodesConflictResolutionStrategyType) Strin
 // Displays current information about the Storage Class.
 // +kubebuilder:object:generate=true
 type ReplicatedStorageClassStatus struct {
+	// List of conditions that reflect the current state of the resource.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

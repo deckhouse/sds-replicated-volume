@@ -73,17 +73,19 @@ func (rsp *ReplicatedStoragePool) GetStatusPhase() string { return string(rsp.St
 // +kubebuilder:validation:XValidation:rule="self.type != 'LVMThin' || self.lvmVolumeGroups.all(g, has(g.thinPoolName) && size(g.thinPoolName) > 0)",message="thinPoolName is required for each lvmVolumeGroups entry when type is LVMThin"
 // +kubebuilder:validation:XValidation:rule="self.type != 'LVM' || self.lvmVolumeGroups.all(g, !has(g.thinPoolName) || size(g.thinPoolName) == 0)",message="thinPoolName must not be specified when type is LVM"
 type ReplicatedStoragePoolSpec struct {
-	// Defines the volumes type. Might be:
-	// - LVM (for Thick)
-	// - LVMThin (for Thin)
+	// Defines the volumes type.
+	//
+	// Might be:
+	// - `LVM`: For Thick.
+	// - `LVMThin`: For Thin.
 	// +kubebuilder:validation:Enum=LVM;LVMThin
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable."
 	Type ReplicatedStoragePoolType `json:"type"`
 	// The list of LVMVolumeGroup resources whose Volume Groups/Thin-pools are used to create
 	// Storage Pools in the LINSTOR backend.
 	//
-	// > Note that every LVMVolumeGroup resource must have the same type (Thin/Thick) as specified
-	// > in the 'spec.type' field.
+	// > **Caution.** Every LVMVolumeGroup resource must have the same type (Thin/Thick) as specified
+	// > in the `spec.type` field.
 	//
 	// > The field is immutable after creation; to add LVMVolumeGroups, recreate the resource.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable."
@@ -102,6 +104,7 @@ type ReplicatedStoragePoolSpec struct {
 	// Only meaningful with the new control-plane.
 	//
 	// NodeLabelSelector filters nodes eligible for storage pool participation.
+	//
 	// Only nodes matching this selector can store data.
 	// If not specified, all nodes with matching LVMVolumeGroups are candidates.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable."
@@ -128,6 +131,7 @@ type ReplicatedStoragePoolSpec struct {
 	// Only meaningful with the new control-plane.
 	//
 	// EligibleNodesPolicy defines policies for managing eligible nodes.
+	//
 	// Always present with defaults.
 	// +kubebuilder:default={notReadyGracePeriod: "10m"}
 	EligibleNodesPolicy ReplicatedStoragePoolEligibleNodesPolicy `json:"eligibleNodesPolicy"`
@@ -179,6 +183,7 @@ type ReplicatedStoragePoolLVMVolumeGroups struct {
 // Displays current information about the state of the LINSTOR storage pool.
 // +kubebuilder:object:generate=true
 type ReplicatedStoragePoolStatus struct {
+	// List of conditions that reflect the current state of the resource.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -189,6 +194,7 @@ type ReplicatedStoragePoolStatus struct {
 	// +optional
 	Phase ReplicatedStoragePoolPhase `json:"phase,omitempty"`
 	// Message is a human-readable description of the current phase.
+	//
 	// Mirrors the Ready condition message.
 	// +optional
 	Message string `json:"message,omitempty"`

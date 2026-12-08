@@ -1,6 +1,6 @@
 ---
 title: "Модуль sds-replicated-volume: FAQ"
-description: Диагностика проблем LINSTOR. Когда следует использовать LVM, а когда LVMThin? Производительность и надежность, сравнение с Ceph. Как добавить существующий LVM или LVMThin-пул? Как настроить Prometheus на использование хранилища? Вопросы по работе контроллера.
+description: Диагностика проблем LINSTOR. Когда следует использовать LVM, а когда LVMThin? Производительность и надёжность, сравнение с Ceph. Как добавить существующий LVM или LVMThin-пул? Как настроить Prometheus на использование хранилища? Вопросы по работе контроллера.
 ---
 
 {{< alert level="warning" >}}
@@ -10,12 +10,13 @@ description: Диагностика проблем LINSTOR. Когда след�
 
 ## Когда следует использовать LVM, а когда LVMThin?
 
+Сравните два варианта хранения:
+
 - LVM — это более простой вариант, который обеспечивает высокую производительность, близкую к производительности самого накопителя. Однако LVM не поддерживает использование снапшотов.
 - LVMThin — позволяет создавать снапшоты и применять overprovisioning, что делает его более гибким, но с понижением общей производительности по сравнению с LVM.
 
 {{< alert level="warning" >}}
 Overprovisioning в LVMThin-пулах этого модуля ограничивает LINSTOR, а не поле `allocationLimit` у thin pool в ресурсе [LVMVolumeGroup](/modules/sds-node-configurator/cr.html#lvmvolumegroup): на тома `sds-replicated-volume` это поле не влияет. Используйте overprovisioning с осторожностью и контролируйте уровень свободного места в пуле (система мониторинга кластера уведомляет о снижении свободного места в пуле хранения LINSTOR ниже порогов 20%, 10%, 5% и 1%).
-
 Если пул полностью исчерпает доступное место, это может привести к снижению производительности модуля и риску потери данных.
 {{< /alert >}}
 
@@ -48,7 +49,7 @@ Overprovisioning в LVMThin-пулах этого модуля ограничи�
 
 HDD — подходят для задач, ориентированных на объём и умеренную нагрузку.
 SSD и NVMe — полностью поддерживаются и рекомендуются для высокопроизводительных нагрузок (базы данных, виртуальные машины с высокой IOPS, All-Flash конфигурации).
-Архитектура LINSTOR/DRBD позволяет эффективно использовать SSD/NVMe блочные устройства.
+Архитектура LINSTOR/DRBD позволяет эффективно использовать SSD/NVMe блочные устройства. 
 
 Поддержка TRIM/Discard
 Операции TRIM передаются прозрачно через DRBD (поддержка с версии DRBD 8.4.3). Если нижележащий диск (SSD/NVMe) поддерживает TRIM, функция работает автоматически — это ускоряет начальную синхронизацию, форматирование и общее обслуживание SSD.
@@ -62,20 +63,22 @@ SSD и NVMe — полностью поддерживаются и рекоме�
 ### Дополнительные рекомендации
 
 Избегайте аппаратного RAID для дисков, используемых в Storage Pool — лучше JBOD или прямой доступ к дискам.
-Для capacity-oriented задач — режим LVM + HDD.
-Для performance-oriented задач и снапшотов — режим LVMThin + SSD/NVMe (обязательно мониторить свободное место в thin-pool во избежание переполнения).
+Для задач, ориентированных на ёмкость, — режим LVM + HDD.
+Для задач, ориентированных на производительность, и снапшотов — режим LVMThin + SSD/NVMe (обязательно мониторить свободное место в thin-pool во избежание переполнения).
 
 Каких либо архитектурных ограничений для All-Flash конфигураций нет.
 
 ## Какие режимы репликации и в каких случаях стоит использовать?
 
-Всего существуют три режима репликации:
+Существуют три режима [`replication`](./cr.html#replicatedstorageclass-v1alpha1-spec-replication):
 
-- None - одна реплика с данными. Равносильно обычному PV ресурсу, отказоустойчивость и доступность отсутствуют.
-- Availability - две реплики с данными + одна бездисковая реплика (не содержит данных, в случае использования обращается к любой доступной "полноценной" реплике по сети). Обеспечивает определённую степень доступности в случае выхода одной из реплик из строя, но не гарантирует консистентость (целостность) данных.
-- ConsistencyAndAvailability - три реплики с данными, полноценная отказоустойчивость с гарантированным сохранением данных в нештатной ситуации.
+| Режим | Описание | Когда использовать |
+|---|---|---|
+| `None` | Одна реплика с данными. Равносильно обычному PV-ресурсу, отказоустойчивость и доступность отсутствуют. | Подходит для тестовых сред и кластерных приложений (например, кластер из нескольких узлов RabbitMQ/MongoDB/MySQL). |
+| `Availability` | Две реплики с данными + одна бездисковая реплика (не содержит данных; при использовании обращается к любой доступной «полноценной» реплике по сети). Обеспечивает определённую степень доступности при выходе одной из реплик из строя, но не гарантирует консистентность (целостность) данных. | Компромиссный режим для некритичных данных и приложений, которым нужна некоторая высокая доступность (например, когда узлы периодически уходят на обслуживание), но без жёстких требований к надёжности и целостности данных. При проблемах с сетевой связностью (одна из реплик в кворуме — diskless, обращение к данным через неё идёт по сети) возможны рассинхрон и, опционально, потеря данных. |
+| `ConsistencyAndAvailability` | Три реплики с данными, полноценная отказоустойчивость с гарантированным сохранением данных в нештатной ситуации. | Максимально надёжный режим репликации. Рекомендуется для критически важных приложений и данных, а также для развёртывания виртуальных машин в среде DVP. |
 
-По умолчанию, при создании ReplicatedStorageClass используется режим ConsistencyAndAvailability, его можно задать следующим образом:
+По умолчанию при создании [ReplicatedStorageClass](./cr.html#replicatedstorageclass) используется режим `ConsistencyAndAvailability`. Задайте его следующим образом:
 
 ```yaml
 apiVersion: storage.deckhouse.io/v1alpha1
@@ -90,14 +93,6 @@ spec:
   volumeAccess: Local
 ```
 
-### Когда и какие режимы использовать?
-
-None - подойдёт для тестовых сред, для кластерных приложений (например, если вы разворачиваете кластер из нескольких узлов RabbitMQ/MongoDB/MySQL/etc.).
-
-Availability - компромиссный режим, обеспечивающий доступность, но, в случае проблем с сетевой связностью (одна из реплик в кворуме - diskless, обращение к данным в случае её использования происходит по сети) - возможна ситуация с рассинхроном и, опционально, потерей данных.
-Подойдёт для не критически важных данных и приложений, которым требуется некая высокая доступность (к примеру, когда узлы периодически должны уходить в maintenance), но которым не предъявляются высокие требования к надёжности и целостности данных.
-
-ConsistencyAndAvailability - Максимально надёжный режим репликации, рекомендуется к использованию для mission-critical приложений, критически важных данных, развёртывания виртуальных машин в среде DVP
 
 ### Как режим репликации влияет на задержку и IOPS?
 
@@ -142,23 +137,27 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
 
 Существует два варианта:
 
-1. Через дашборд Grafana:
+Вариант 1. Через дашборд Grafana
 
-   Перейдите в «Dashboards» → «Storage» → «LINSTOR/DRBD» в интерфейсе Grafana. В правом верхнем углу дашборда отображается информация о текущем использовании пространства в кластере.
+Перейдите в «Dashboards» → «Storage» → «LINSTOR/DRBD» в интерфейсе Grafana. В правом верхнем углу дашборда отображается информация о текущем использовании пространства в кластере.
 
-   > **Внимание.** Эта информация отражает состояние всего доступного пространства в кластере.  Если необходимо создать тома в двух репликах, то эти значения стоит делить на два, чтобы получить представление о том, сколько таких томов можно разместить в кластере.
+{{< alert level="warning" >}}
+Эта информация отражает состояние всего доступного пространства в кластере. Если необходимо создать тома в двух репликах, то эти значения стоит делить на два, чтобы получить представление о том, сколько таких томов можно разместить в кластере.
+{{< /alert >}}
 
-2. Через командный интерфейс:
+Вариант 2. Через командный интерфейс
 
-   ```shell
-   kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor storage-pool list
-   ```
+```shell
+d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor storage-pool list
+```
 
-   > **Внимание.** Эта информация отражает состояние всего доступного пространства в кластере. Если создаются тома в двух репликах, то эти две реплики обязательно должны целиком поместиться на двух узлах вашего кластера.
+{{< alert level="warning" >}}
+Эта информация отражает состояние всего доступного пространства в кластере. Если создаются тома в двух репликах, то эти две реплики обязательно должны целиком поместиться на двух узлах вашего кластера.
+{{< /alert >}}
 
 ## Как назначить StorageClass по умолчанию?
 
-Добавить в имя соответствующего StorageClass в поле `spec.settings.defaultClusterStorageClass` для конфигурации `ModuleConfig/global`.
+Добавьте имя нужного StorageClass в поле `spec.settings.defaultClusterStorageClass` ресурса `ModuleConfig/global`.
 
 ```shell
    apiVersion: deckhouse.io/v1alpha1
@@ -176,38 +175,48 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
 1. Вручную назначьте на Volume Group LVM-тег `storage.deckhouse.io/enabled=true`:
 
    ```shell
-   vgchange myvg-0 --add-tag storage.deckhouse.io/enabled=true
+   vgchange <VG_NAME> --add-tag storage.deckhouse.io/enabled=true
    ```
 
-   Данный VG будет автоматически обнаружен и в кластере для него будет создан соответствующий ресурс `LVMVolumeGroup`.
+   где `<VG_NAME>` — имя существующей LVM Volume Group.
 
-2. Полученный ресурс укажите в параметрах [ReplicatedStoragePool](./cr.html#replicatedstoragepool) в поле `spec.lvmVolumeGroups[].name` (для LVMThin-пула необходимо дополнительно указать имя в `spec.lvmVolumeGroups[].thinPoolName`).
+   Данный VG будет автоматически обнаружен и в кластере для него будет создан соответствующий ресурс LVMVolumeGroup.
+
+1. Полученный ресурс укажите в параметрах [ReplicatedStoragePool](./cr.html#replicatedstoragepool) в поле `spec.lvmVolumeGroups[].name` (для LVMThin-пула необходимо дополнительно указать имя в `spec.lvmVolumeGroups[].thinPoolName`).
 
 ## Как расширить ReplicatedStoragePool на новый узел кластера?
 
-Список `spec.lvmVolumeGroups` существующего ReplicatedStoragePool нельзя отредактировать на месте: изменение отклоняется с ошибкой `Value is immutable`. Чтобы добавить в пул новую LVM Volume Group, пересоздайте ресурс с расширенным списком. Удаление ReplicatedStoragePool не затрагивает его Storage Pool в LINSTOR, тома и ReplicatedStorageClass, использующие этот пул.
+Список `spec.lvmVolumeGroups` существующего [ReplicatedStoragePool](./cr.html#replicatedstoragepool) нельзя отредактировать на месте: изменение отклоняется с ошибкой `Value is immutable`. Чтобы добавить в пул новую LVM Volume Group, пересоздайте ресурс с расширенным списком. Удаление ReplicatedStoragePool не затрагивает его Storage Pool в LINSTOR, тома и ReplicatedStorageClass, использующие этот пул.
 
-1. Создайте новую LVMVolumeGroup с помощью модуля [sds-node-configurator](/modules/sds-node-configurator/resources.html#создание-ресурса-lvmvolumegroup)
+1. Создайте новую [LVMVolumeGroup](/modules/sds-node-configurator/cr.html#lvmvolumegroup) с помощью модуля [sds-node-configurator](/modules/sds-node-configurator/resources.html#создание-ресурса-lvmvolumegroup).
 
 1. Посмотрите текущий ресурс:
 
    ```shell
-   kubectl get replicatedstoragepool your-pool-name -o yaml
+   d8 k get replicatedstoragepool <POOL_NAME> -o yaml
    ```
 
-1. Подготовьте манифест с теми же `metadata.name` и `spec.type` и расширенным списком `spec.lvmVolumeGroups`:
+   где `<POOL_NAME>` — имя ресурса ReplicatedStoragePool.
+
+1. Подготовьте манифест с теми же `metadata.name` и `spec.type` и расширенным списком [`spec.lvmVolumeGroups`](./cr.html#replicatedstoragepool-v1alpha1-spec-lvmvolumegroups):
 
    ```yaml
    apiVersion: storage.deckhouse.io/v1alpha1
    kind: ReplicatedStoragePool
    metadata:
-     name: your-pool-name
+     name: <POOL_NAME>
    spec:
      type: LVM
      lvmVolumeGroups:
-     - name: existing-vg-name
-     - name: new-vg-name  # Добавьте эту строку
+     - name: <EXISTING_VG_NAME>
+     - name: <NEW_VG_NAME>  # Добавьте эту строку
    ```
+
+   где:
+
+   - `<POOL_NAME>` — имя ресурса ReplicatedStoragePool;
+   - `<EXISTING_VG_NAME>` — имя LVMVolumeGroup, уже указанной в пуле;
+   - `<NEW_VG_NAME>` — имя добавляемой LVMVolumeGroup.
 
    Для LVMThin-пулов дополнительно укажите имя тонкого пула для каждой Volume Group:
 
@@ -215,42 +224,49 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
    spec:
      type: LVMThin
      lvmVolumeGroups:
-     - name: existing-vg-name
-       thinPoolName: existing-thin-pool
-     - name: new-vg-name
-       thinPoolName: new-thin-pool  # Добавьте эту строку
+     - name: <EXISTING_VG_NAME>
+       thinPoolName: <EXISTING_THIN_POOL_NAME>
+     - name: <NEW_VG_NAME>
+       thinPoolName: <NEW_THIN_POOL_NAME>  # Добавьте эту строку
    ```
+
+   где:
+
+   - `<EXISTING_VG_NAME>` / `<NEW_VG_NAME>` — как выше;
+   - `<EXISTING_THIN_POOL_NAME>` / `<NEW_THIN_POOL_NAME>` — имена thin pool в соответствующих Volume Group.
 
 1. Удалите ресурс и сразу создайте его заново из подготовленного манифеста:
 
    ```shell
-   kubectl delete replicatedstoragepool your-pool-name
-   kubectl apply -f your-pool-name.yaml
+   d8 k delete replicatedstoragepool <POOL_NAME>
+   d8 k apply -f <MANIFEST_FILE>
    ```
+
+   где:
+
+   - `<POOL_NAME>` — имя ресурса ReplicatedStoragePool;
+   - `<MANIFEST_FILE>` — файл с подготовленным манифестом.
 
    Пока ресурса нет, StorageClass'ы этого пула могут получить лейбл `storage.deckhouse.io/nonOperational-not-enough-nodes-in-zones`; он снимается после повторного создания ресурса.
 
 1. Убедитесь, что ресурс перешёл в состояние `Ready`, а Storage Pool появился на новом узле:
 
    ```shell
-   kubectl get replicatedstoragepool your-pool-name
-   kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor storage-pool list -s your-pool-name
+   d8 k get replicatedstoragepool <POOL_NAME>
+   d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor storage-pool list -s <POOL_NAME>
    ```
+
+   где `<POOL_NAME>` — имя ресурса ReplicatedStoragePool.
 
 ## Как увеличить ограничение на количество DRBD-томов / изменить порты, по которым DRBD-кластера общаются между собой?
 
-Воспользуйтесь настройкой `drbdPortRange`. По умолчанию для DRBD-ресурсов используются TCP-порты 7000-7999. С помощью `minPort` и `maxPort` эти значения можно переопределить.
+Воспользуйтесь настройкой [`drbdPortRange`](./configuration.html#parameters-drbdportrange). По умолчанию для DRBD-ресурсов используются TCP-порты 7000–7999. Переопределите эти значения с помощью [`minPort`](./configuration.html#parameters-drbdportrange-minport) и [`maxPort`](./configuration.html#parameters-drbdportrange-maxport).
 
 {{< alert level="warning" >}}
-После изменения параметров `drbdPortRange`, `minPort` и `maxPort` перезапуск контроллера LINSTOR обязателен для применения новых настроек.
-
-Изменение портов не повлияет на уже существующие DRBD-ресурсы — они продолжат работать на тех портах, которые были назначены ранее.
-
-После изменения drbdPortRange minPort/maxPort linstor-controller нужно перезапустить.
-
+После изменения параметров `drbdPortRange` (`minPort` / `maxPort`) перезапустите контроллер LINSTOR — новые настройки применятся только после перезапуска. Уже существующие DRBD-ресурсы продолжат работать на ранее назначенных портах.
 {{< /alert >}}
 
-## Как правильно перезагрузить узел с DRBD-ресурсами
+## Как правильно перезагрузить узел с DRBD-ресурсами?
 
 {{< alert level="warning" >}}
 Для повышения стабильности работы модуля рекомендуется избегать перезагрузки нескольких узлов одновременно.
@@ -259,13 +275,13 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
 1. Выполните drain узла:
 
    ```shell
-   kubectl drain test-node-1 --ignore-daemonsets --delete-emptydir-data
+   d8 k drain test-node-1 --ignore-daemonsets --delete-emptydir-data
    ```
 
-2. Проверьте, что в DRBD нет проблемных ресурсов или ресурсов в `SyncTarget`. Если они есть, дождитесь синхронизации или примите меры для восстановления нормальной работоспособности.
+1. Проверьте, что в DRBD нет проблемных ресурсов или ресурсов в `SyncTarget`. Если они есть, дождитесь синхронизации или примите меры для восстановления нормальной работоспособности.
 
    ```console
-   kubectl -n d8-sds-replicated-volume exec -t deploy/linstor-controller -- linstor r l --faulty
+   $ d8 k -n d8-sds-replicated-volume exec -t deploy/linstor-controller -- linstor r l --faulty
    ```
 
    Пример вывода:
@@ -278,10 +294,10 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
    +----------------------------------------------------------------+
    ```
 
-3. Перезагрузите узел и дождитесь синхронизации **всех** DRBD-ресурсов. Выполните uncordon узла. При необходимости перезагрузки еще одного узла — повторите алгоритм.
+1. Перезагрузите узел и дождитесь синхронизации **всех** DRBD-ресурсов. Выполните uncordon узла. При необходимости перезагрузки ещё одного узла — повторите алгоритм.
 
    ```shell
-   kubectl uncordon test-node-1
+   d8 k uncordon test-node-1
    node/test-node-1 uncordoned
    ```
 
@@ -290,39 +306,39 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
 1. Проверьте список Storage Pool:
 
    ```shell
-   `kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor storage-pool list -n OLD_NODE`
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor storage-pool list -n OLD_NODE
    ```
 
-2. Проверьте расположение томов:
+1. Проверьте расположение томов:
 
    ```shell
-   `kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor volume list -n OLD_NODE`
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor volume list -n OLD_NODE
    ```
 
-3. Определитесь с ресурсами, которые вы хотите переместить:
+1. Определитесь с ресурсами, которые вы хотите переместить:
 
    ```shell
-   `kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor resource list-volumes`
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor resource list-volumes
    ```
 
-4. Переместите ресурсы на другой узел (не более 1-2 ресурсов одновременно):
+1. Переместите ресурсы на другой узел (не более 1-2 ресурсов одновременно):
 
    ```shell
-   kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor --yes-i-am-sane-and-i-understand-what-i-am-doing resource create NEW_NODE RESOURCE_NAME
-   ```
-
-   ```shell
-   kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor resource-definition wait-sync RESOURCE_NAME
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor --yes-i-am-sane-and-i-understand-what-i-am-doing resource create NEW_NODE RESOURCE_NAME
    ```
 
    ```shell
-   kubectl exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor --yes-i-am-sane-and-i-understand-what-i-am-doing resource delete OLD_NODE RESOURCE_NAME
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor resource-definition wait-sync RESOURCE_NAME
+   ```
+
+   ```shell
+   d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor --yes-i-am-sane-and-i-understand-what-i-am-doing resource delete OLD_NODE RESOURCE_NAME
    ```
 
 ## Можно ли автоматизировать управление репликами и мониторинг состояния LINSTOR?
 
-Управление репликами и мониторинг состояния автоматизированы в скрите `replicas_manager.sh`.
-Он проверяет доступность контроллера LINSTOR, выявляет неисправные или поврежденные ресурсы, создает резервные копии базы данных и управляет дисковыми репликами, включая настройку TieBreaker для кворума.
+Управление репликами и мониторинг состояния автоматизированы в скрипте `replicas_manager.sh`.
+Он проверяет доступность контроллера LINSTOR, выявляет неисправные или поврежденные ресурсы, создаёт резервные копии базы данных и управляет дисковыми репликами, включая настройку TieBreaker для кворума.
 
 Чтобы проверить существование скрипта `replicas_manager.sh`, выполните команду на любом из master-узлов:
 
@@ -331,35 +347,35 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
    ```
 
 После запуска скрипт выполняет следующие действия:
-- Проверяет доступность контроллера и соединение с сателлитами
-- Выявляет неисправные или поврежденные ресурсы
-- Создает резервную копию базы данных
-- Управляет количеством дисковых реплик, добавляя новые при необходимости
-- Настраивает TieBreaker для ресурсов с двумя репликами
-- Логирует все действия в файл linstor_replicas_manager_<дата_и_время>.log
-- Предоставляет рекомендации по устранению проблем, таких как застрявшие реплики
+- Проверяет доступность контроллера и соединение с сателлитами.
+- Выявляет неисправные или поврежденные ресурсы.
+- Создает резервную копию базы данных.
+- Управляет количеством дисковых реплик, добавляя новые при необходимости.
+- Настраивает TieBreaker для ресурсов с двумя репликами.
+- Логирует все действия в файл `linstor_replicas_manager_<DATE_TIME>.log`.
+- Предоставляет рекомендации по устранению проблем, таких как застрявшие реплики.
 
-Переменные для настройки replicas_manager.sh:
-- NON_INTERACTIVE — включает неинтерактивный режим
-- TIMEOUT_SEC — таймаут между попытками, в секундах (по умолчанию: 10)
-- EXCLUDED_RESOURCES_FROM_CHECK — регулярное выражение для исключения ресурсов из проверок
-- CHUNK_SIZE — размер чанка для обработки ресурсов (по умолчанию: 10)
-- NODE_FOR_EVICT — имя узла, исключаемого из создания реплик
-- LINSTOR_NAMESPACE — пространство имен Kubernetes (по умолчанию: d8-sds-replicated-volume)
-- DISKLESS_STORAGE_POOL — пул для diskless реплик (по умолчанию: DfltDisklessStorPool)
+Переменные для настройки `replicas_manager.sh`:
+- `NON_INTERACTIVE` — включает неинтерактивный режим;
+- `TIMEOUT_SEC` — таймаут между попытками, в секундах (по умолчанию: 10);
+- `EXCLUDED_RESOURCES_FROM_CHECK` — регулярное выражение для исключения ресурсов из проверок;
+- `CHUNK_SIZE` — размер чанка для обработки ресурсов (по умолчанию: 10);
+- `NODE_FOR_EVICT` — имя узла, исключаемого из создания реплик;
+- `LINSTOR_NAMESPACE` — неймспейс Kubernetes (по умолчанию: `d8-sds-replicated-volume`);
+- `DISKLESS_STORAGE_POOL` — пул для diskless реплик (по умолчанию: `DfltDisklessStorPool`).
 
 ## Как вытеснить DRBD-ресурсы с узла?
 
 Вытеснение DRBD-ресурсов с узла выполняется скриптом `evict.sh`. Он может работать в двух режимах:
 
-- Режим `Удаление узла` - в этом режиме будет выполнено следующее:
-  - созданы дополнительные реплики для каждого ресурса, размещенного на заданном узле;
-  - удаление узла из `LINSTOR`;
-  - удаление узла из `Kubernetes`;
+- **Режим удаления узла** — в этом режиме выполняется следующее:
+  - создаются дополнительные реплики для каждого ресурса, размещенного на заданном узле;
+  - узел удаляется из `LINSTOR`;
+  - узел удаляется из `Kubernetes`;
 
-- Режим `Удаление ресурсов` - в этом режиме будет выполнено следующее:
-  - созданы дополнительные реплики для каждого ресурса, размещенного на заданном узле;
-  - удаление ресурсов, размещенных на заданном узле, из `LINSTOR`;
+- **Режим удаления ресурсов** — в этом режиме выполняется следующее:
+  - создаются дополнительные реплики для каждого ресурса, размещенного на заданном узле;
+  - ресурсы, размещенные на заданном узле, удаляются из `LINSTOR`;
 
 Перед выполнением вытеснения необходимо выполнить следующие действия:
 
@@ -368,17 +384,16 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
    ```shell
    ls -l /var/lib/deckhouse/sbin/evict.sh
    ```
-
-2. Исправьте все ошибочные ресурсы в кластере. Чтобы найти их, выполните следующую команду:
+1. Исправьте все ошибочные ресурсы в кластере. Чтобы найти их, выполните следующую команду:
 
    ```shell
-   kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor resource list --faulty
+   d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor resource list --faulty
    ```
 
-3. Убедитесь, что все поды в пространстве имен `d8-sds-replicated-volume` находятся в состоянии `Running`:
+1. Убедитесь, что все поды в неймспейсе `d8-sds-replicated-volume` находятся в состоянии `Running`:
 
    ```shell
-   kubectl -n d8-sds-replicated-volume get pods | grep -v Running
+   d8 k -n d8-sds-replicated-volume get pods | grep -v Running
    ```
 
 ### Пример удаления узла с удалением из LINSTOR и Kubernetes
@@ -405,40 +420,44 @@ fio --name=write-iops --filename=/data/fio.test --size=4G --direct=1 \
    /var/lib/deckhouse/sbin/evict.sh --delete-resources-only
    ```
 
-   Для запуска скрипта `evict.sh` в неинтерактивном режиме необходимо добавить флаг `--non-interactive` при его вызове, а также имя узла, с которого необходимо вытеснить ресурсы. В этом режиме скрипт выполнит все действия без запроса подтверждения от пользователя.
+Для запуска скрипта `evict.sh` в неинтерактивном режиме необходимо добавить флаг `--non-interactive` при его вызове, а также имя узла, с которого необходимо вытеснить ресурсы. В этом режиме скрипт выполнит все действия без запроса подтверждения от пользователя.
 
-   Пример вызова:
+Пример вызова:
+
+```shell
+/var/lib/deckhouse/sbin/evict.sh --non-interactive --delete-resources-only --node-name "worker-1"
+```
+
+{{< alert level="warning" >}}
+После завершения работы скрипта узел в Kubernetes останется в статусе *SchedulingDisabled*, а в LINSTOR у данного узла будет выставлен параметр *AutoplaceTarget=false*, что запретит его планировщику создавать на этом узле ресурсы.
+{{< /alert >}}
+
+1. Если необходимо снова разрешить размещать DRBD-ресурсы и поды на узле, выполните команды:
 
    ```shell
-   /var/lib/deckhouse/sbin/evict.sh --non-interactive --delete-resources-only --node-name "worker-1"
-   ```
-
-   > **Важно.** После завершения работы скрипта узел в Kubernetes останется в статусе *SchedulingDisabled*, а в LINSTOR у данного узла будет выставлен параметр *AutoplaceTarget=false*, что запретит его планировщику создавать на этом узле ресурсы.
-
-2. Если необходимо снова разрешить размещать DRBD-ресурсы и поды на узле, выполните команды:
-
-   ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor node set-property "worker-1" AutoplaceTarget
-   kubectl uncordon "worker-1"
+   d8 k uncordon "worker-1"
    ```
 
-3. Проверьте параметр `AutoplaceTarget` у всех узлов (поле `AutoplaceTarget` будет пустым у тех узлов, на которых разрешено размещать ресурсы LINSTOR):
+1. Проверьте параметр `AutoplaceTarget` у всех узлов (поле `AutoplaceTarget` будет пустым у тех узлов, на которых разрешено размещать ресурсы LINSTOR):
 
    ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor node list -s AutoplaceTarget
    ```
 
-### Описание параметров скрипта `evict.sh`
+### Описание параметров скрипта evict.sh
+
+Скрипт поддерживает следующие параметры:
 
 - `--delete-node` — удаление узла из LINSTOR и Kubernetes с предварительным созданием дополнительных реплик для всех ресурсов, размещенных на узле;
 - `--delete-resources-only` — удаление ресурсов с узла без удаления узла из LINSTOR и Kubernetes с предварительным созданием дополнительных реплик для всех ресурсов, размещенных на узле;
 - `--non-interactive` — запуск скрипта в неинтерактивном режиме;
 - `--node-name` — имя узла, с которого необходимо вытеснить ресурсы. Параметр обязателен для использования в режиме `--non-interactive`;
 - `--skip-db-backup` — пропустить создание резервной копии БД LINSTOR перед выполнением операций;
-- `--ignore-advise` — выполнить операции, несмотря на предупреждения команды `linstor advise resource`. Использовать, если скрипт был прерван и количество реплик у части ресурсов не соответствует указаному в `ReplicatedStorageClass`;
-- `--exclude-resources-from-check` — исключить из проверки ресурсы, перечисленные через символ `|`;
+- `--ignore-advise` — выполнить операции, несмотря на предупреждения команды `linstor advise resource`. Использовать, если скрипт был прерван и количество реплик у части ресурсов не соответствует указанному в [ReplicatedStorageClass](./cr.html#replicatedstorageclass);
+- `--exclude-resources-from-check` — исключить из проверки ресурсы, перечисленные через символ `|`.
 
 ## Как вывести из кластера узел с репликами DRBD?
 
@@ -1050,25 +1069,25 @@ remove_module_files_from() {
 main
 ```
 
-## Диагностика проблем
+## Как диагностировать проблемы с томами?
 
 Проблемы могут возникнуть на разных уровнях работы компонентов.
-Эта шпаргалка поможет вам быстро сориентироваться при диагностике различных проблем с томами, созданными в LINSTOR:
+Используйте эту шпаргалку, чтобы быстро сориентироваться при диагностике различных проблем с томами, созданными в LINSTOR:
 
-![шпаргалка](./images/linstor-debug-cheatsheet.ru.svg)
+![Схема диагностики проблем с томами LINSTOR](./images/linstor-debug-cheatsheet.ru.svg)
 <!--- Исходник: https://docs.google.com/drawings/d/19hn3nRj6jx4N_haJE0OydbGKgd-m8AUSr0IqfHfT6YA/edit --->
 
 Некоторые типичные проблемы описаны ниже.
 
-### linstor-node не может запуститься из-за невозможности загрузки DRBD-модуля
+### Почему linstor-node не может запуститься из-за невозможности загрузки DRBD-модуля?
 
 1. Проверьте состояние подов `linstor-node`:
 
    ```shell
-   kubectl get pod -n d8-sds-replicated-volume -l app=linstor-node
+   d8 k get pod -n d8-sds-replicated-volume -l app=linstor-node
    ```
 
-2. Если некоторые поды находятся в состоянии `Init`, проверьте версию DRBD и логи bashible на узле:
+1. Если некоторые поды находятся в состоянии `Init`, проверьте версию DRBD и логи bashible на узле:
 
    ```shell
    cat /proc/drbd
@@ -1087,7 +1106,7 @@ main
 
 - Возможно, включен Secure Boot.
   Так как модуль DRBD компилируется динамически для вашего ядра (аналог dkms), он не имеет цифровой подписи.
-  На данный момент мы не поддерживаем работу модуля DRBD в конфигурации с Secure Boot.
+  На данный момент модуль DRBD не поддерживается в конфигурации с Secure Boot.
 
 - Возможно, пакета с заголовками ядра нет в репозитории ОС или у узла нет доступа к репозиторию.
   См. [DRBD не собирается: нет пакета с заголовками ядра или нет доступа к репозиторию](#drbd-не-собирается-нет-пакета-с-заголовками-ядра-или-нет-доступа-к-репозиторию).
@@ -1132,7 +1151,7 @@ journalctl -u bashible --no-pager | tail -n 200
 
   Для ALT Linux версия пакета может отличаться от запущенного ядра: если после установки заголовков каталога `/lib/modules/$(uname -r)/build` нет, скрипт обновляет ядро и запрашивает перезагрузку узла; если для группы узлов включено ручное одобрение disruptions (прерываний работы узла), перезагрузку нужно одобрить.
 
-Если пакета нет в репозитории, на Debian скрипт ищет его на `snapshot.debian.org`, а на Rocky Linux — в архиве Rocky Linux (vault, `dl.rockylinux.org/vault`); в логах bashible тогда видно, какие источники в архивах он пробовал. Если пакет не найден и там, а узел загружен со старым ядром, заголовков которого в репозитории уже нет, восстановите доступ к нужным репозиториям или зеркалу либо загрузите узел с ядром, для которого заголовки есть в репозитории. Если включен Secure Boot, сборка `DRBD` не поддерживается — см. [предыдущий раздел](#linstor-node-не-может-запуститься-из-за-невозможности-загрузки-drbd-модуля).
+Если пакета нет в репозитории, на Debian скрипт ищет его на `snapshot.debian.org`, а на Rocky Linux — в архиве Rocky Linux (vault, `dl.rockylinux.org/vault`); в логах bashible тогда видно, какие источники в архивах он пробовал. Если пакет не найден и там, а узел загружен со старым ядром, заголовков которого в репозитории уже нет, восстановите доступ к нужным репозиториям или зеркалу либо загрузите узел с ядром, для которого заголовки есть в репозитории. Если включен Secure Boot, сборка `DRBD` не поддерживается — см. [предыдущий раздел](#почему-linstor-node-не-может-запуститься-из-за-невозможности-загрузки-drbd-модуля).
 
 Кроме запущенного ядра, скрипт собирает `DRBD` для каждого установленного ядра новее запущенного, в котором ещё нет нужной версии `DRBD`, и сохраняет пакеты заголовков всех установленных ядер: удаляются только заголовки ядер, которых на узле больше нет. Поэтому ядро, установленное скриптом `NodeGroupConfiguration`, как в [примере обновления ядра](https://deckhouse.ru/products/kubernetes-platform/documentation/v1/admin/configuration/platform-scaling/node/cloud-node.html), получает `DRBD` в том же запуске bashible, до перезагрузки узла в это ядро, и при первой загрузке узел загружает `DRBD` 9, даже если следующий запуск bashible ждёт подтверждения. Ядро, установленное в обход bashible, получает `DRBD` при следующем запуске bashible, если он произойдёт до перезагрузки. Если заголовков такого ядра нет или сборка не удалась, в логе bashible появляется предупреждение, запуск продолжается, а `DRBD` собирается после загрузки узла в это ядро, как раньше. В ALT Linux пакет заголовков есть только для самого нового ядра каждого варианта (flavour), поэтому `DRBD` собирается только для него.
 
@@ -1162,7 +1181,7 @@ dmesg | grep EXT4-fs
 1. Убедитесь, что том не используется ни на одном узле, и найдите узел с репликой, хранящей данные, и устройство тома на нём:
 
    ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor resource list -r <имя PV>
    linstor resource list-volumes -r <имя PV>
    ```
@@ -1179,11 +1198,11 @@ dmesg | grep EXT4-fs
 
 С новым control plane DRBD не переводит устройство в роль Primary при открытии, поэтому `e2fsck` не сможет открыть устройство остановленного тома; шаги выше относятся только к control plane LINSTOR.
 
-### Под не может запуститься из-за ошибки FailedMount
+### Почему под не может запуститься из-за ошибки FailedMount?
 
 #### Под завис на стадии ContainerCreating
 
-Если под завис на стадии `ContainerCreating`, а в выводе команды `kubectl describe pod` присутствуют ошибки вроде той, что представлена ниже, значит устройство смонтировано на одном из других узлов:
+Если под завис на стадии `ContainerCreating`, а в выводе команды `d8 k describe pod` присутствуют ошибки вроде той, что представлена ниже, значит устройство смонтировано на одном из других узлов:
 
 ```console
 rpc error: code = Internal desc = NodePublishVolume failed for pvc-b3e51b8a-9733-4d9a-bf34-84e0fee3168d: checking
@@ -1193,7 +1212,7 @@ for exclusive open failed: wrong medium type, check device health
 Проверьте, где используется устройство, с помощью следующей команды:
 
 ```shell
-alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
 linstor resource list -r pvc-b3e51b8a-9733-4d9a-bf34-84e0fee3168d
 ```
 
@@ -1222,14 +1241,14 @@ dmesg | grep 'Remote failed to finish a request within'
 1. Проверьте все реплики ресурса:
 
    ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor resource list -r <resource>
    ```
 
    Каждая реплика с диском должна быть в `UpToDate`, каждое соединение — `Ok`. Затем на каждом узле ресурса зайдите в контейнер `linstor-satellite` и выведите статус ресурса:
 
    ```shell
-   kubectl -n d8-sds-replicated-volume exec -ti $(kubectl -n d8-sds-replicated-volume get pod --field-selector=spec.nodeName=<node> -l app=linstor-node -o name) -c linstor-satellite -- bash
+   d8 k -n d8-sds-replicated-volume exec -ti $(d8 k -n d8-sds-replicated-volume get pod --field-selector=spec.nodeName=<node> -l app=linstor-node -o name) -c linstor-satellite -- bash
    drbdsetup status <resource> --verbose --statistics
    ```
 
@@ -1249,36 +1268,34 @@ Diskless-реплика (реплика без диска) может показ
 
 ## Я удалил ресурс ReplicatedStoragePool, но соответствующий Storage Pool в бэкенде остался. Так и должно быть?
 
-Да, в настоящий момент модуль `sds-replicated-volume` не обрабатывает операции при удалении ресурса ReplicatedStoragePool.
+Да, в настоящий момент модуль `sds-replicated-volume` не обрабатывает операции при удалении ресурса [ReplicatedStoragePool](./cr.html#replicatedstoragepool).
 
 ## Я не могу обновить поля в spec у ресурса ReplicatedStorageClass. Это ожидаемое поведение?
 
-Да, поведение ожидаемое. Изменение `spec` существующего ReplicatedStorageClass не поддерживается: изменение большинства полей отклоняется при обновлении, а изменение `replication` API принимает, но ресурс переходит в состояние `InvalidConfiguration`, а его StorageClass остаётся без изменений. Отмените изменение, чтобы вернуть ресурс в состояние `Ready`, или пересоздайте ресурс, чтобы применить новую конфигурацию.
+Да, поведение ожидаемое. Изменение [`spec`](./cr.html#replicatedstorageclass-v1alpha1-spec) существующего [ReplicatedStorageClass](./cr.html#replicatedstorageclass) не поддерживается: изменение большинства полей отклоняется при обновлении, а изменение `replication` API принимает, но ресурс переходит в состояние `InvalidConfiguration`, а его StorageClass остаётся без изменений. Отмените изменение, чтобы вернуть ресурс в состояние `Ready`, или пересоздайте ресурс, чтобы применить новую конфигурацию.
 
 Если ресурс уже находится в состоянии `InvalidConfiguration`, потому что его `reclaimPolicy` изменили на более ранней версии модуля, отменить изменение нельзя: `reclaimPolicy` теперь неизменяем. В этом случае пересоздайте ресурс.
 
 ## При удалении ресурса ReplicatedStorageClass не удаляется его дочерний StorageClass в Kubernetes. Что делать?
 
-Если StorageClass находится в статусе `Ready`, то его можно удалить. Если статус другой, нужно восстановить ресурс или удалить StorageClass вручную.
+Дочерний StorageClass удаляется только если статус ресурса [ReplicatedStorageClass](./cr.html#replicatedstorageclass) равен `Ready`. В противном случае нужно либо восстановить ресурс [ReplicatedStorageClass](./cr.html#replicatedstorageclass) до рабочего состояния, либо удалить StorageClass вручную.
 
 ## При попытке создать Storage Pool или StorageClass возникла ошибка, но в итоге необходимая сущность успешно создалась. Такое допустимо?
 
 Это поведение ожидаемо. Модуль автоматически повторит выполнение неудачной операции, если причиной ошибки послужили независящие от модуля обстоятельства (например, kube-apiserver временно стал недоступен).
 
-## Ошибка "You're not allowed to change state of linstor cluster manually. Please contact tech support" в командах CLI
+## При выполнении команд в CLI, выдает ошибку "You're not allowed to change state of linstor cluster manually. Please contact tech support". Что делать?
 
-Операции, которые требуют ручного вмешательства, в модуле `sds-replicated-volume` частично или полностью автоматизированы. Поэтому модуль `sds-replicated-volume` ограничивает список разрешенных команд в LINSTOR. Например, автоматизировано создание Tie-Breaker, —  сам LINSTOR иногда их не создает для ресурсов с двумя репликами. Список разрешенных команд можно посмотреть, выполнив следующую команду:
+Операции, которые требуют ручного вмешательства, в модуле `sds-replicated-volume` частично или полностью автоматизированы. Поэтому модуль `sds-replicated-volume` ограничивает список разрешённых команд в LINSTOR. Например, автоматизировано создание Tie-Breaker, —  сам LINSTOR иногда их не создаёт для ресурсов с двумя репликами. Список разрешённых команд можно посмотреть, выполнив следующую команду:
 
 ```shell
-alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
 linstor --help
 ```
 
 ## Как восстановить БД из бэкапа?
 
-Резервные копии ресурсов бэкенда лежат в секретах в виде YAML-файлов CRD, и имеют сегментированный формат.
-
-Резервные копии ресурсов LINSTOR хранятся в Custom Resources `replicatedstoragemetadatabackups.storage.deckhouse.io` и имеют сегментированный формат.
+Резервные копии ресурсов LINSTOR хранятся в Custom Resources `replicatedstoragemetadatabackups.storage.deckhouse.io` и имеют сегментированный формат. Резервное копирование выполняется автоматически по расписанию.
 
 Пример корректно сформированного бэкапа выглядит следующим образом:
 
@@ -1291,7 +1308,7 @@ sds-replicated-volume-weekly-backup-20241112130400-backup-0   98m     completed=
 sds-replicated-volume-weekly-backup-20241112130400-backup-1   98m     completed=true,sds-replicated-volume.deckhouse.io/sds-replicated-volume-db-backup=20241112130400
 ```
 
-Резервная копия хранится закодированными сегментами в секретах вида `sds-replicated-volume-{daily|weekly}-backup-%date_time%-backup-{0..2}`.
+Резервная копия хранится закодированными сегментами в Custom Resources `replicatedstoragemetadatabackups.storage.deckhouse.io` вида `sds-replicated-volume-{daily|weekly}-backup-%date_time%-backup-{0..2}`.
 
 ### Процесс восстановления резервной копии
 
@@ -1305,7 +1322,7 @@ BACKUP_NAME="linstor_db_backup"
 Проверьте наличие резервных копий:
 
 ```shell
-kubectl get rsmb --show-labels
+d8 k get rsmb --show-labels
 ```
 
 Пример вывода команды:
@@ -1322,7 +1339,7 @@ sds-replicated-volume-weekly-backup-20241112130400-backup-1   98m     completed=
 
 Каждая резервная копия имеет свою метку с временем создания.
 Выберите нужную и скопируйте метку в переменную окружения.
-Для примера, возмём метку самой актуальной копии из вывода выше:
+Для примера, возьмём метку самой актуальной копии из вывода выше:
 
 ```shell
 LABEL_SELECTOR="sds-replicated-volume.deckhouse.io/linstor-db-backup=20240425074718"
@@ -1345,11 +1362,11 @@ COMBINED="${BACKUP_NAME}_combined.tar"
 Далее получите список секретов по метке, дешифруйте данные и поместите данные резервной копии в архив:
 
 ```shell
-MOBJECTS=$(kubectl get rsmb -l "$LABEL_SELECTOR" --sort-by=.metadata.name -o jsonpath="{.items[*].metadata.name}")
+MOBJECTS=$(d8 k get rsmb -l "$LABEL_SELECTOR" --sort-by=.metadata.name -o jsonpath="{.items[*].metadata.name}")
 
 for MOBJECT in $MOBJECTS; do
   echo "Process: $MOBJECT"
-  kubectl get rsmb "$MOBJECT" -o jsonpath="{.spec.data}" | base64 --decode >> "$COMBINED"
+  d8 k get rsmb "$MOBJECT" -o jsonpath="{.spec.data}" | base64 --decode >> "$COMBINED"
 done
 ```
 
@@ -1367,13 +1384,6 @@ ls ./backup
 ```
 
 ```shell
-TMPDIR=$(mktemp -d)
-echo "Временный каталог: $TMPDIR"
-```
-
-Пример вывода:
-
-```shell
 ebsremotes.yaml                    layerdrbdvolumedefinitions.yaml        layerwritecachevolumes.yaml  propscontainers.yaml      satellitescapacity.yaml  secidrolemap.yaml         trackingdate.yaml
 files.yaml                         layerdrbdvolumes.yaml                  linstorremotes.yaml          resourceconnections.yaml  schedules.yaml           secobjectprotection.yaml  volumeconnections.yaml
 keyvaluestore.yaml                 layerluksvolumes.yaml                  linstorversion.yaml          resourcedefinitions.yaml  secaccesstypes.yaml      secroles.yaml             volumedefinitions.yaml
@@ -1381,92 +1391,95 @@ layerbcachevolumes.yaml            layeropenflexresourcedefinitions.yaml  nodeco
 layercachevolumes.yaml             layeropenflexvolumes.yaml              nodenetinterfaces.yaml       resources.yaml            secconfiguration.yaml    sectypes.yaml             volumes.yaml
 layerdrbdresourcedefinitions.yaml  layerresourceids.yaml                  nodes.yaml                   rollback.yaml             secdfltroles.yaml        spacehistory.yaml
 layerdrbdresources.yaml            layerstoragevolumes.yaml               nodestorpool.yaml            s3remotes.yaml            secidentities.yaml       storpooldefinitions.yaml
-
 ```
 
 Восстановите нужную сущность путём применения YAML-файла:
 
 ```shell
-kubectl apply -f %something%.yaml
+d8 k apply -f %something%.yaml
 ```
 
 Или примените bulk-apply, если нужно полное восстановление:
 
 ```shell
-kubectl apply -f ./backup/
+d8 k apply -f ./backup/
 ```
 
 ## Служебные поды компонентов sds-replicated-volume не создаются на нужном мне узле
 
 С высокой вероятностью проблемы связаны с метками на узлах.
 
-- Проверьте [dataNodes.nodeSelector](./configuration.html#parameters-datanodes-nodeselector) в настройках модуля:
+1. Проверьте [`dataNodes.nodeSelector`](./configuration.html#parameters-datanodes-nodeselector) в настройках модуля:
 
-  ```shell
-  kubectl get mc sds-replicated-volume -o=jsonpath={.spec.settings.dataNodes.nodeSelector}
-  ```
+   ```shell
+   d8 k get mc sds-replicated-volume -o=jsonpath={.spec.settings.dataNodes.nodeSelector}
+   ```
 
-- Проверьте селекторы, которые использует `sds-replicated-volume-controller`:
+1. Проверьте селекторы, которые использует `sds-replicated-volume-controller`:
 
-  ```shell
-  kubectl -n d8-sds-replicated-volume get secret d8-sds-replicated-volume-controller-config  -o jsonpath='{.data.config}' | base64 --decode
-  ```
+   ```shell
+   d8 k -n d8-sds-replicated-volume get secret d8-sds-replicated-volume-controller-config  -o jsonpath='{.data.config}' | base64 --decode
+   ```
 
-- В секрете `d8-sds-replicated-volume-controller-config` должен быть ровно тот селектор, который указан в настройках модуля, или `kubernetes.io/os: linux`, если параметр не задан.
+1. Убедитесь, что в секрете `d8-sds-replicated-volume-controller-config` есть ровно тот селектор, который указан в настройках модуля, или `kubernetes.io/os: linux`, если параметр не задан.
 
-- Необходимо проверить, что на нужном узле есть все указанные в секрете `d8-sds-replicated-volume-controller-config` метки:
+1. Проверьте, что на нужном узле есть все метки, указанные в секрете `d8-sds-replicated-volume-controller-config`:
 
-  ```shell
-  kubectl get node worker-0 --show-labels
-  ```
+   ```shell
+   d8 k get node worker-0 --show-labels
+   ```
 
-- Если меток нет, то необходимо добавить метки через шаблоны в NodeGroup или на узел.
+1. Если меток нет, добавьте их через шаблоны в NodeGroup или на узел.
 
-- Если метки есть, то необходимо проверить, есть ли на нужном узле метка `storage.deckhouse.io/sds-replicated-volume-node=`. Если метки нет, то необходимо проверить, запущен ли `sds-replicated-volume-controller` и если запущен, то проверить его логи:
+1. Если метки есть, проверьте наличие на узле метки `storage.deckhouse.io/sds-replicated-volume-node=`. Если метки нет, проверьте, запущен ли `sds-replicated-volume-controller`, и при необходимости изучите его логи:
 
-  ```shell
-  kubectl -n d8-sds-replicated-volume get po -l app=sds-replicated-volume-controller
-  kubectl -n d8-sds-replicated-volume logs -l app=sds-replicated-volume-controller
-  ```
+   ```shell
+   d8 k -n d8-sds-replicated-volume get po -l app=sds-replicated-volume-controller
+   d8 k -n d8-sds-replicated-volume logs -l app=sds-replicated-volume-controller
+   ```
 
-## Я не нашел ответа на свой вопрос и испытываю проблемы с работой модуля. Что делать?
+## Я не нашёл ответа на свой вопрос и испытываю проблемы с работой модуля. Что делать?
 
-Информация о причинах неудавшейся операции должна отображаться в поле `status.reason` ресурсов `ReplicatedStoragePool` и `ReplicatedStorageClass`.
+Информация о причинах неудавшейся операции должна отображаться в поле `status.message` и в `status.conditions` ресурсов [ReplicatedStoragePool](./cr.html#replicatedstoragepool) и [ReplicatedStorageClass](./cr.html#replicatedstorageclass).
 Если предоставленной информации не хватает для идентификации проблемы, вы можете обратиться к логам `sds-replicated-volume-controller`.
 
-## Как выполнить миграцию со встроенного модуля [linstor](https://deckhouse.ru/documentation/v1.57/modules/041-linstor/) Deckhouse Kubernetes Platform на модуль sds-replicated-volume?
+## Как выполнить миграцию со встроенного модуля [linstor](/modules/linstor/) Deckhouse Kubernetes Platform на модуль sds-replicated-volume?
 
-В процессе миграции будет недоступен control plane `LINSTOR` и его CSI. Это приведет к невозможности создания/расширения/удаления PV и созданию/удалению подов, использующих его PV, на время проведения миграции.
+В процессе миграции будет недоступен control plane `LINSTOR` и его CSI. Это приведёт к невозможности создания/расширения/удаления PV и созданию/удалению подов, использующих его PV, на время проведения миграции.
 
-> **Важно.** Миграция не затронет пользовательские данные, так как произойдет переезд в новый namespace и будут добавлены новые компоненты, которые в будущем исполнят функциональность по управлению томами.
+{{< alert level="warning" >}}
+Миграция не затронет пользовательские данные, так как произойдёт переезд в новый неймспейс и будут добавлены новые компоненты, которые в будущем исполнят функциональность по управлению томами.
+{{< /alert >}}
 
 ### Порядок действий для миграции
 
 1. Удостоверьтесь, что в бэкенде модуля нет "плохих ресурсов". Эта команда должна выводить пустой список:
 
    ```shell
-   alias linstor='kubectl -n d8-linstor exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-linstor exec -ti deploy/linstor-controller -- linstor'
    linstor resource list --faulty
    ```
 
-   > **Внимание.** Важно сделать исправными все ресурсы перед миграцией.
+   {{< alert level="warning" >}}
+   Важно сделать исправными все ресурсы перед миграцией.
+   {{< /alert >}}
 
-2. Выключите модуль `linstor`:
-
-   ```shell
-   kubectl patch moduleconfig linstor --type=merge -p '{"spec": {"enabled": false}}'
-   ```
-
-3. Дождитесь, когда пространство имён `d8-linstor` будет удалено:
+1. Выключите модуль `linstor`:
 
    ```shell
-   kubectl get namespace d8-linstor
+   d8 k patch moduleconfig linstor --type=merge -p '{"spec": {"enabled": false}}'
    ```
 
-4. Создайте ресурс ModuleConfig для `sds-node-configurator`:
+1. Дождитесь, когда неймспейс `d8-linstor` будет удалён:
+
+   ```shell
+   d8 k get namespace d8-linstor
+   ```
+
+1. Создайте ресурс ModuleConfig для `sds-node-configurator`:
 
    ```yaml
-   kubectl apply -f -<<EOF
+   d8 k apply -f -<<EOF
    apiVersion: deckhouse.io/v1alpha1
    kind: ModuleConfig
    metadata:
@@ -1477,18 +1490,20 @@ kubectl apply -f ./backup/
    EOF
    ```
 
-5. Дождитесь, когда модуль `sds-node-configurator` перейдет в состояние `Ready`:
+1. Дождитесь, когда модуль `sds-node-configurator` перейдёт в состояние `Ready`:
 
    ```shell
-   kubectl get moduleconfig sds-node-configurator
+   d8 k get moduleconfig sds-node-configurator
    ```
 
-6. Создайте ресурс ModuleConfig для `sds-replicated-volume`:
+1. Создайте ресурс ModuleConfig для `sds-replicated-volume`:
 
-   > **Внимание.** Если в настройках модуля `sds-replicated-volume` не будет указан параметр `settings.dataNodes.nodeSelector`, то значение для этого параметра при установке модуля `sds-replicated-volume` будет взято из модуля `linstor`. Если этот параметр не указан и там, используется значение по умолчанию `kubernetes.io/os: linux` и все узлы кластера с Linux будут считаться узлами для хранения данных.
+   {{< alert level="warning" >}}
+   Если в настройках модуля `sds-replicated-volume` не будет указан параметр `settings.dataNodes.nodeSelector`, то значение для этого параметра при установке модуля `sds-replicated-volume` будет взято из модуля `linstor`. Если этот параметр не указан и там, используется значение по умолчанию `kubernetes.io/os: linux` и все узлы кластера с Linux будут считаться узлами для хранения данных.
+   {{< /alert >}}
 
    ```yaml
-   kubectl apply -f - <<EOF
+   d8 k apply -f - <<EOF
    apiVersion: deckhouse.io/v1alpha1
    kind: ModuleConfig
    metadata:
@@ -1499,29 +1514,29 @@ kubectl apply -f ./backup/
    EOF
    ```
 
-7. Дождитесь, когда модуль `sds-replicated-volume` перейдет в состояние `Ready`:
+1. Дождитесь, когда модуль `sds-replicated-volume` перейдёт в состояние `Ready`:
 
    ```shell
-   kubectl get moduleconfig sds-replicated-volume
+   d8 k get moduleconfig sds-replicated-volume
    ```
 
-8. Проверьте настройки модуля `sds-replicated-volume`:
+1. Проверьте настройки модуля `sds-replicated-volume`:
 
    ```shell
-   kubectl get moduleconfig sds-replicated-volume -oyaml
+   d8 k get moduleconfig sds-replicated-volume -oyaml
    ```
 
-9. Дождитесь, пока все поды в пространстве имён `d8-sds-replicated-volume` и `d8-sds-node-configurator` перейдут в состояние `Ready` или `Completed`:
+1. Дождитесь, пока все поды в неймспейсах `d8-sds-replicated-volume` и `d8-sds-node-configurator` перейдут в состояние `Ready` или `Completed`:
 
    ```shell
-   kubectl get po -n d8-sds-node-configurator
-   kubectl get po -n d8-sds-replicated-volume
+   d8 k get po -n d8-sds-node-configurator
+   d8 k get po -n d8-sds-replicated-volume
    ```
 
-10. Измените алиас к команде `linstor` и проверьте ресурсы:
+1. Измените алиас к команде `linstor` и проверьте ресурсы:
 
    ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor resource list --faulty
    ```
 
@@ -1529,68 +1544,74 @@ kubectl apply -f ./backup/
 
 ### Миграция на ReplicatedStorageClass
 
-StorageClass'ы в данном модуле управляются через ресурс `ReplicatedStorageClass`. Вручную StorageClass'ы создаваться не должны.
+StorageClass'ы в данном модуле управляются через ресурс [ReplicatedStorageClass](./cr.html#replicatedstorageclass). Вручную StorageClass'ы создаваться не должны.
 
-При миграции с модуля LINSTOR удалите старые StorageClass'ы и создайте новые через ресурс `ReplicatedStorageClass` в соответствии с таблицей, представленной ниже.
+При миграции с модуля LINSTOR удалите старые StorageClass'ы и создайте новые через ресурс [ReplicatedStorageClass](./cr.html#replicatedstorageclass) в соответствии с таблицей, представленной ниже.
 
-Обратите внимание, что в старых StorageClass нужно смотреть опцию из секции parameter самого StorageClass, а указывать соответствующую опцию при создании нового необходимо в `ReplicatedStorageClass`.
+Обратите внимание, что в старых StorageClass нужно смотреть опцию из секции parameter самого StorageClass, а указывать соответствующую опцию при создании нового необходимо в [ReplicatedStorageClass](./cr.html#replicatedstorageclass).
 
-| параметр StorageClass                     | ReplicatedStorageClass      | Параметр по умолчанию | Примечания                                                     |
+| Параметр StorageClass                     | ReplicatedStorageClass      | Параметр по умолчанию | Примечания                                                     |
 |-------------------------------------------|-----------------------|-|----------------------------------------------------------------|
-| linstor.csi.linbit.com/placementCount: "1" | replication: "None"   | | Будет создаваться одна реплика тома с данными                  |
-| linstor.csi.linbit.com/placementCount: "2" | replication: "Availability" | | Будет создаваться две реплики тома с данными.                  |
-| linstor.csi.linbit.com/placementCount: "3" | replication: "ConsistencyAndAvailability" | да | Будет создаваться три реплики тома с данными                   |
-| linstor.csi.linbit.com/storagePool: "name" | storagePool: "name"   | | Название используемого storage pool для хранения               |
-| linstor.csi.linbit.com/allowRemoteVolumeAccess: "false" | volumeAccess: "Local" | | Запрещен удаленный доступ пода к томам с данными (только локальный доступ к диску в пределах узла) |
+| `linstor.csi.linbit.com/placementCount: "1"` | [`replication: "None"`](./cr.html#replicatedstorageclass-v1alpha1-spec-replication)   | | Будет создаваться одна реплика тома с данными                  |
+| `linstor.csi.linbit.com/placementCount: "2"` | [`replication: "Availability"`](./cr.html#replicatedstorageclass-v1alpha1-spec-replication) | | Будет создаваться две реплики тома с данными.                  |
+| `linstor.csi.linbit.com/placementCount: "3"` | [`replication: "ConsistencyAndAvailability"`](./cr.html#replicatedstorageclass-v1alpha1-spec-replication) | Да | Будет создаваться три реплики тома с данными                   |
+| `linstor.csi.linbit.com/storagePool: "name"` | [`storagePool: "name"`](./cr.html#replicatedstorageclass-v1alpha1-spec-storagepool)   | | Название используемого пула хранения                           |
+| `linstor.csi.linbit.com/allowRemoteVolumeAccess: "false"` | [`volumeAccess: "Local"`](./cr.html#replicatedstorageclass-v1alpha1-spec-volumeaccess) | | Запрещён удалённый доступ пода к томам с данными (только локальный доступ к диску в пределах узла) |
 
 Кроме них, можно использовать параметры:
 
-- `reclaimPolicy` (Delete, Retain) — соответствует параметру `reclaimPolicy` у старого StorageClass.
-- `zones` — перечисление зон, которые нужно использовать для размещения ресурсов (прямое указание названия зон в облаке). Обратите внимание, что удаленный доступ пода к тому с данными возможен только в пределах одной зоны.
-- `volumeAccess` может принимать значения `Local` (доступ строго в пределах узла), `EventuallyLocal` (реплика данных будет синхронизироваться на узле с запущенным подом спустя некоторое время после запуска), `PreferablyLocal` (удаленный доступ пода к тому с данными разрешен, `volumeBindingMode: WaitForFirstConsumer`), `Any` (удаленный доступ пода к тому с данными разрешен, `volumeBindingMode: Immediate`).
-- При необходимости использовать `volumeBindingMode: Immediate`, нужно выставлять параметр ReplicatedStorageClass volumeAccess равным `Any`.
+- [`reclaimPolicy`](./cr.html#replicatedstorageclass-v1alpha1-spec-reclaimpolicy) (`Delete`, `Retain`) — соответствует параметру `reclaimPolicy` у старого StorageClass.
+- [`zones`](./cr.html#replicatedstorageclass-v1alpha1-spec-zones) — перечисление зон, которые нужно использовать для размещения ресурсов (прямое указание названия зон в облаке). Обратите внимание, что удалённый доступ пода к тому с данными возможен только в пределах одной зоны.
+- [`volumeAccess`](./cr.html#replicatedstorageclass-v1alpha1-spec-volumeaccess) может принимать значения `Local` (доступ строго в пределах узла), `EventuallyLocal` (реплика данных будет синхронизироваться на узле с запущенным подом спустя некоторое время после запуска), `PreferablyLocal` (удалённый доступ пода к тому с данными разрешён, `volumeBindingMode: WaitForFirstConsumer`), `Any` (удалённый доступ пода к тому с данными разрешён, `volumeBindingMode: Immediate`).
+- При необходимости использовать `volumeBindingMode: Immediate`, нужно выставлять параметр [ReplicatedStorageClass](./cr.html#replicatedstorageclass) [`volumeAccess`](./cr.html#replicatedstorageclass-v1alpha1-spec-volumeaccess) равным `Any`.
 
-Подробнее про работу с ресурсами `ReplicatedStorageClass` можно прочитать [в документации](./usage.html).
+Подробнее про работу с ресурсами [ReplicatedStorageClass](./cr.html#replicatedstorageclass) можно прочитать [в документации](./usage.html).
 
 ### Миграция на ReplicatedStoragePool
 
-Ресурс `ReplicatedStoragePool` позволяет создавать `Storage Pool` в бэкенде модуля. Рекомендуется создать этот ресурс даже для уже существующих `Storage Pool` и указать в этом ресурсе существующие `LVMVolumeGroup`. В этом случае контроллер увидит, что соответствующие `Storage Pool` созданы, и оставит их без изменений, а в поле `status.phase` созданного ресурса будет отображено значение `Ready`. Подробнее про работу с ресурсами `LVMVolumeGroup` можно прочитать в документации модуля [sds-node-configurator](/modules/sds-node-configurator/resources.html), а с ресурсами `ReplicatedStoragePool` [здесь](./usage.html).
+Ресурс [ReplicatedStoragePool](./cr.html#replicatedstoragepool) позволяет создавать Storage Pool в бэкенде модуля. Рекомендуется создать этот ресурс даже для уже существующих Storage Pool и указать в этом ресурсе существующие [LVMVolumeGroup](/modules/sds-node-configurator/cr.html#lvmvolumegroup). В этом случае контроллер увидит, что соответствующие Storage Pool созданы, и оставит их без изменений, а в поле `status.phase` созданного ресурса будет отображено значение `Ready`. Подробнее про работу с ресурсами LVMVolumeGroup можно прочитать в документации модуля [sds-node-configurator](/modules/sds-node-configurator/resources.html), а с ресурсами ReplicatedStoragePool — в [примерах конфигурации](./usage.html).
 
 ## Как выполнить миграцию с модуля sds-drbd на модуль sds-replicated-volume?
 
-В процессе миграции будет недоступен управляющий слой модуля и его CSI. Это приведет к невозможности создания, расширения или удаления PV и создания или удаления подов, использующих PV DRBD на время проведения миграции.
+В процессе миграции будет недоступен управляющий слой модуля и его CSI. Это приведёт к невозможности создания, расширения или удаления PV и создания или удаления подов, использующих PV DRBD на время проведения миграции.
 
-> **Важно.** Миграция не затронет пользовательские данные, так как произойдет миграция в новоe пространство имён и будут добавлены новые компоненты, которые в будущем исполнят функциональность модуля по управлению томами.
+{{< alert level="warning" >}}
+Миграция не затронет пользовательские данные, так как произойдёт миграция в новый неймспейс и будут добавлены новые компоненты, которые в будущем исполнят функциональность модуля по управлению томами.
+{{< /alert >}}
 
 ### Порядок действий для миграции
 
 1. Удостоверьтесь, что в кластере нет неисправных ресурсов DRBD. Эта команда выводит пустой список:
 
    ```shell
-   alias linstor='kubectl -n d8-sds-drbd exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-drbd exec -ti deploy/linstor-controller -- linstor'
    linstor resource list --faulty
    ```
 
-   > **Внимание.** Важно сделать исправными все ресурсы `DRBD` перед миграцией.
+   {{< alert level="warning" >}}
+   Важно сделать исправными все ресурсы `DRBD` перед миграцией.
+   {{< /alert >}}
 
-2. Выключите модуль `sds-drbd`:
-
-   ```shell
-   kubectl patch moduleconfig sds-drbd --type=merge -p '{"spec": {"enabled": false}}'
-   ```
-
-3. Дождитесь, когда пространство имён `d8-sds-drbd` будет удалено:
+1. Выключите модуль `sds-drbd`:
 
    ```shell
-   kubectl get namespace d8-sds-drbd
+   d8 k patch moduleconfig sds-drbd --type=merge -p '{"spec": {"enabled": false}}'
    ```
 
-4. Создайте ресурс ModuleConfig для `sds-replicated-volume`:
+1. Дождитесь, когда неймспейс `d8-sds-drbd` будет удалён:
 
-   > **Внимание.** Если в настройках модуля `sds-replicated-volume` не будет указан параметр `settings.dataNodes.nodeSelector`, то значение для этого параметра при установке модуля `sds-replicated-volume` будет взято из модуля `sds-drbd`. Если этот параметр не указан и там, используется значение по умолчанию `kubernetes.io/os: linux` и все узлы кластера с Linux будут считаться узлами для хранения данных.
+   ```shell
+   d8 k get namespace d8-sds-drbd
+   ```
+
+1. Создайте ресурс ModuleConfig для `sds-replicated-volume`:
+
+   {{< alert level="warning" >}}
+   Если в настройках модуля `sds-replicated-volume` не будет указан параметр `settings.dataNodes.nodeSelector`, то значение для этого параметра при установке модуля `sds-replicated-volume` будет взято из модуля `sds-drbd`. Если этот параметр не указан и там, используется значение по умолчанию `kubernetes.io/os: linux` и все узлы кластера с Linux будут считаться узлами для хранения данных.
+   {{< /alert >}}
 
    ```yaml
-   kubectl apply -f - <<EOF
+   d8 k apply -f - <<EOF
    apiVersion: deckhouse.io/v1alpha1
    kind: ModuleConfig
    metadata:
@@ -1601,50 +1622,50 @@ StorageClass'ы в данном модуле управляются через �
    EOF
    ```
 
-5. Дождитесь, когда модуль `sds-replicated-volume` перейдет в состояние `Ready`:
+1. Дождитесь, когда модуль `sds-replicated-volume` перейдёт в состояние `Ready`:
 
    ```shell
-   kubectl get moduleconfig sds-replicated-volume
+   d8 k get moduleconfig sds-replicated-volume
    ```
 
-6. Проверьте настройки модуля `sds-replicated-volume`:
+1. Проверьте настройки модуля `sds-replicated-volume`:
 
    ```shell
-   kubectl get moduleconfig sds-replicated-volume -oyaml
+   d8 k get moduleconfig sds-replicated-volume -oyaml
    ```
 
-7. Дождитесь, пока все поды в пространстве имён `d8-sds-replicated-volume` перейдут в состояние `Ready` или `Completed`:
+1. Дождитесь, пока все поды в неймспейсе `d8-sds-replicated-volume` перейдут в состояние `Ready` или `Completed`:
 
    ```shell
-   kubectl get po -n d8-sds-replicated-volume
+   d8 k get po -n d8-sds-replicated-volume
    ```
 
-8. Измените алиас к команде `linstor` и проверьте ресурсы DRBD:
+1. Измените алиас к команде `linstor` и проверьте ресурсы DRBD:
 
    ```shell
-   alias linstor='kubectl -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
+   alias linstor='d8 k -n d8-sds-replicated-volume exec -ti deploy/linstor-controller -- linstor'
    linstor resource list --faulty
    ```
 
 Если неисправные ресурсы не обнаружены, значит миграция была успешной.
 
-> **Внимание.** Ресурсы DRBDStoragePool и DRBDStorageClass в процессе будут автоматически мигрированы на ReplicatedStoragePool и ReplicatedStorageClass, вмешательства пользователя для этого не требуется.
-
-Логика работы этих ресурсов не изменится. Однако, стоит проверить, не осталось ли в кластере ресурсов DRBDStoragePool или DRBDStorageClass, если после миграции они существуют — сообщите, пожалуйста, в нашу техническую поддержку.
+{{< alert level="warning" >}}
+Ресурсы DRBDStoragePool и DRBDStorageClass в процессе будут автоматически мигрированы на ReplicatedStoragePool и ReplicatedStorageClass, вмешательства пользователя для этого не требуется. Логика работы этих ресурсов не изменится. Однако стоит проверить, не осталось ли в кластере ресурсов DRBDStoragePool или DRBDStorageClass; если после миграции они существуют — сообщите, пожалуйста, в нашу техническую поддержку.
+{{< /alert >}}
 
 ## Почему не рекомендуется использовать RAID для дисков, которые используются модулем sds-replicated-volume?
 
 DRBD с количеством реплик больше 1 предоставляет по факту сетевой RAID. Использование RAID локально может быть неэффективным, так как:
 
 - В несколько раз увеличивает оверхед по используемому пространству в случае использования RAID с избыточностью.
-  Например, используется ReplicatedStorageClass с `replication`, выставленном в `ConsistencyAndAvailability`. При таких настройках DRBD будет сохранять данные в трех репликах (по одной реплике на три разных узла). Если на этих узлах будет использоваться RAID1, то для хранения 1 Гб данных потребуется суммарно 6 Гб места на дисках. RAID с избыточностью есть смысл использовать для упрощения обслуживания серверов в том случае, когда цена хранения не имеет значения. RAID1 в таком случае позволит менять диски на серверах без необходимости перемещения реплик данных с "проблемного" диска.
+  Например, используется [ReplicatedStorageClass](./cr.html#replicatedstorageclass) с [`replication`](./cr.html#replicatedstorageclass-v1alpha1-spec-replication), выставленном в `ConsistencyAndAvailability`. При таких настройках DRBD будет сохранять данные в трех репликах (по одной реплике на три разных узла). Если на этих узлах будет использоваться RAID1, то для хранения 1 Гб данных потребуется суммарно 6 Гб места на дисках. RAID с избыточностью есть смысл использовать для упрощения обслуживания серверов в том случае, когда цена хранения не имеет значения. RAID1 в таком случае позволит менять диски на серверах без необходимости перемещения реплик данных с "проблемного" диска.
 
-- В случае RAID0 прирост производительности будет незаметен, т. к. репликация данных будет осуществляться по сети и узким местом с высокой вероятностью будет именно сеть. Кроме того, уменьшение надежности хранилища на хосте потенциально будет приводить к недоступности данных, тк в DRBD переключение со сломавшейся реплики на здоровую происходит не мгновенно.
+- В случае RAID0 прирост производительности будет незаметен, т. к. репликация данных будет осуществляться по сети и узким местом с высокой вероятностью будет именно сеть. Кроме того, уменьшение надежности хранилища на хосте потенциально будет приводить к недоступности данных, т. к. в DRBD переключение со сломавшейся реплики на здоровую происходит не мгновенно.
 
 ## Почему вы рекомендуете использовать локальные диски (не NAS)?
 
 DRBD использует сеть для репликации данных. При использовании NAS нагрузка на сеть будет расти кратно, так как узлы будут синхронизировать данные не только с NAS, но и между собой. Аналогично будет расти задержка на чтение или запись.
-NAS обычно предполагает использование RAID на своей стороны, что также увеличивает дополнительную нагрузку.
+NAS обычно предполагает использование RAID на своей стороне, что также увеличивает дополнительную нагрузку.
 
 ## Как перевыпускаются сертификаты модуля?
 
@@ -1675,7 +1696,7 @@ CA выпускается на десять лет, подписанные им 
 Посмотреть сроки действия:
 
 ```shell
-kubectl -n d8-sds-replicated-volume get secret -l 'heritage=deckhouse,module=sds-replicated-volume' \
+d8 k -n d8-sds-replicated-volume get secret -l 'heritage=deckhouse,module=sds-replicated-volume' \
   -o custom-columns='NAME:.metadata.name,CERT:.data.tls\.crt,CA:.data.ca\.crt' --no-headers \
   | while read -r name cert ca; do
       for data in "$cert" "$ca"; do
@@ -1697,13 +1718,13 @@ kubectl -n d8-sds-replicated-volume get secret -l 'heritage=deckhouse,module=sds
 Чтобы сертификат был заново подписан CA своей группы, удалите его секрет:
 
 ```shell
-kubectl -n d8-sds-replicated-volume delete secret <имя секрета>
+d8 k -n d8-sds-replicated-volume delete secret <имя секрета>
 ```
 
 Чтобы перевыпустить группу целиком, удалите также секрет с её CA, например:
 
 ```shell
-kubectl -n d8-sds-replicated-volume delete secret linstor-ca
+d8 k -n d8-sds-replicated-volume delete secret linstor-ca
 ```
 
 Удалить секрет само по себе недостаточно: модуль держит сертификат во внутреннем состоянии
@@ -1712,8 +1733,8 @@ kubectl -n d8-sds-replicated-volume delete secret linstor-ca
 дождитесь, пока очередь опустеет:
 
 ```shell
-kubectl -n d8-system rollout restart deployment deckhouse
-kubectl -n d8-system exec -ti deployments/deckhouse -- deckhouse-controller queue main
+d8 k -n d8-system rollout restart deployment deckhouse
+d8 k -n d8-system exec -ti deployments/deckhouse -- deckhouse-controller queue main
 # Queue 'main': length 0, status: 'waiting for task 16s'
 ```
 
@@ -1722,8 +1743,8 @@ kubectl -n d8-system exec -ti deployments/deckhouse -- deckhouse-controller queu
 силу сразу, перезапустите поды вручную:
 
 ```shell
-kubectl -n d8-sds-replicated-volume rollout restart deployment
-kubectl -n d8-sds-replicated-volume rollout restart daemonset
+d8 k -n d8-sds-replicated-volume rollout restart deployment
+d8 k -n d8-sds-replicated-volume rollout restart daemonset
 ```
 
 ## Сколько места тома резервируется под суперпользователя?
@@ -1754,13 +1775,13 @@ metadata:
 1. Найдите тома модуля и удалите их PersistentVolumeClaim, включая PVC модулей Deckhouse (например, мониторинга), которые используют StorageClass модуля:
 
    ```shell
-   kubectl get pv -o jsonpath='{range .items[?(@.spec.csi.driver=="replicated.csi.storage.deckhouse.io")]}{.metadata.name}{"\t"}{.spec.claimRef.namespace}/{.spec.claimRef.name}{"\t"}{.spec.persistentVolumeReclaimPolicy}{"\n"}{end}'
+   d8 k get pv -o jsonpath='{range .items[?(@.spec.csi.driver=="replicated.csi.storage.deckhouse.io")]}{.metadata.name}{"\t"}{.spec.claimRef.namespace}/{.spec.claimRef.name}{"\t"}{.spec.persistentVolumeReclaimPolicy}{"\n"}{end}'
    ```
 
    Том с политикой `Retain` не удаляется вместе со своим PersistentVolumeClaim. Перед удалением PVC переключите его PersistentVolume на `Delete`:
 
    ```shell
-   kubectl patch pv <pv-name> -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+   d8 k patch pv <pv-name> -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
    ```
 
    Дождитесь, пока команда выше перестанет что-либо выводить.
@@ -1770,41 +1791,41 @@ metadata:
 1. Удалите ресурсы ReplicatedStorageClass. Их StorageClass контроллер удалит сам, см. [При удалении ресурса ReplicatedStorageClass не удаляется его дочерний StorageClass в Kubernetes. Что делать?](#при-удалении-ресурса-replicatedstorageclass-не-удаляется-его-дочерний-storageclass-в-kubernetes-что-делать).
 
    ```shell
-   kubectl get replicatedstorageclasses.storage.deckhouse.io
-   kubectl delete replicatedstorageclasses.storage.deckhouse.io <name>
+   d8 k get replicatedstorageclasses.storage.deckhouse.io
+   d8 k delete replicatedstorageclasses.storage.deckhouse.io <name>
    ```
 
 1. Удалите ресурсы ReplicatedStoragePool:
 
    ```shell
-   kubectl get replicatedstoragepools.storage.deckhouse.io
-   kubectl delete replicatedstoragepools.storage.deckhouse.io <name>
+   d8 k get replicatedstoragepools.storage.deckhouse.io
+   d8 k delete replicatedstoragepools.storage.deckhouse.io <name>
    ```
 
 1. Отключите модуль:
 
    ```shell
-   kubectl patch moduleconfig sds-replicated-volume --type=merge -p '{"spec":{"enabled":false}}'
+   d8 k patch moduleconfig sds-replicated-volume --type=merge -p '{"spec":{"enabled":false}}'
    ```
 
 1. Удалите базу данных LINSTOR. Она хранится в кластерных кастомных ресурсах группы `internal.linstor.linbit.com`, которые модуль не удаляет; если их оставить, при следующем включении модуль начнёт работу со старым состоянием. Пропустите этот шаг, если данные оставшихся томов ещё могут понадобиться.
 
    ```shell
-   kubectl get crds -o name | grep '\.internal\.linstor\.linbit\.com$' | xargs --no-run-if-empty kubectl delete
+   d8 k get crds -o name | grep '\.internal\.linstor\.linbit\.com$' | xargs --no-run-if-empty d8 k delete
    ```
 
    Резервные копии базы (ресурсы ReplicatedStorageMetadataBackup, см. [Как восстановить БД из бэкапа?](#как-восстановить-бд-из-бэкапа)) тоже остаются; удалите их, если они больше не нужны:
 
    ```shell
-   kubectl delete replicatedstoragemetadatabackups.storage.deckhouse.io --all
+   d8 k delete replicatedstoragemetadatabackups.storage.deckhouse.io --all
    ```
 
 1. Снимите метки модуля с узлов:
 
    ```shell
-   for node in $(kubectl get nodes -o name); do
-     kubectl get $node -o jsonpath='{.metadata.labels}' | jq -r 'keys[] | select(startswith("storage.deckhouse.io/sds-replicated-volume-"))' | while read label; do
-       kubectl label $node "$label"-
+   for node in $(d8 k get nodes -o name); do
+     d8 k get $node -o jsonpath='{.metadata.labels}' | jq -r 'keys[] | select(startswith("storage.deckhouse.io/sds-replicated-volume-"))' | while read label; do
+       d8 k label $node "$label"-
      done
    done
    ```

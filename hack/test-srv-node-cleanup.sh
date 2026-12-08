@@ -242,7 +242,7 @@ faq_script() {
   awk '/^```bash$/ { getline nxt; if (nxt == "#!/usr/bin/env bash") { print nxt; inblock = 1; next } } inblock && /^```$/ { exit } inblock { print }' "$1"
 }
 check "the script in docs/FAQ.md is the script in the repository" diff <(faq_script "${REPO}/docs/FAQ.md") "${SCRIPT}"
-check "the script in docs/FAQ_RU.md is the script in the repository" diff <(faq_script "${REPO}/docs/FAQ_RU.md") "${SCRIPT}"
+check "the script in docs/FAQ.ru.md is the script in the repository" diff <(faq_script "${REPO}/docs/FAQ.ru.md") "${SCRIPT}"
 
 if [[ ${FAILED} -ne 0 ]]; then
   exit 1
