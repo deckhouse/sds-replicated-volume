@@ -1,7 +1,7 @@
 # Release image, stored in your.registry.io/modules/<module-name>/release:<semver>
 ---
 image: release-channel-version-artifact
-from: {{ index $.Images "builder/alpine" }}
+from: {{ index $.Images "builder/distroless" }}
 final: false
 git:
 - add: /
@@ -18,12 +18,9 @@ git:
   stageDependencies:
     install:
     - '**/*'
-import:
-  - from: {{ index $.Images "yq" }}
-    add: /usr/bin/yq
-    to: /usr/bin/yq
-    before: install
 shell:
+  beforeInstall:
+    - pm install yq
   install:
     - |
       yq -n '.version = "{{ env "MODULES_MODULE_TAG" }}"' -o=json > version.json
@@ -39,8 +36,7 @@ shell:
       LEGACY="CHANGELOG/${TAG}.yml"
       if [ -f "${EN}" ] && [ -f "${RU}" ]; then
         MODULE_NAME="$(yq '.name' module.yaml)"
-        # The yq image is built from scratch and has no --arg, so the values are
-        # interpolated by the shell.
+        # yq has no --arg, so the values are interpolated by the shell.
         yq -n "
           load(\"${EN}\") as \$en |
           load(\"${RU}\") as \$ru |

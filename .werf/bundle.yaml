@@ -6,7 +6,7 @@
 {{- if not $.GOPROXY }}{{- $_ := set $ "GOPROXY" (env "GOPROXY" "https://proxy.golang.org,direct") }}{{- end }}
 ---
 image: docs-generator
-from: {{ index $.Images "builder/golang-alt" }}
+from: {{ index $.Images "builder/golang" }}
 final: false
 
 git:
