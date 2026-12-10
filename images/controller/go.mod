@@ -1,6 +1,6 @@
 module github.com/deckhouse/sds-replicated-volume/images/controller
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/deckhouse/sds-common-lib v0.26.0

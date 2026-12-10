@@ -1,6 +1,6 @@
 module github.com/deckhouse/sds-replicated-volume/lib/go/testkit
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/onsi/ginkgo/v2 v2.34.0
