@@ -1877,6 +1877,11 @@ All 7 canonical layouts form ordered pairs (42 transitions). Each pair is tested
 
 - **Mixed: one surviving, one removed, one added.**
   3 members initially. Keep 0, remove 1, add 5. Final: 2 members, order = [rv-1-0, rv-1-5].
+  Every context's member points at its own element of the final slice.
+
+- **Re-points survivors after removing a non-last member, so the same pass reads the right types.**
+  Members [D 0, D 1, TB 2]. Remove 0, write back. Contexts point into the compacted slice, and
+  updateEffectiveLayout in the same pass counts 1 voter and 1 tie-breaker.
 
 ### writebackDatameshFromContext / writebackBaselineGMDRFromContext
 

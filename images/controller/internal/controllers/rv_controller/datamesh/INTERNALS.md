@@ -611,6 +611,9 @@ to find active members. Compares pointer identity with `rv.Status.Datamesh.Membe
 Fast path: same ID set + same pointers → no-op. Otherwise: compact surviving members
 (pointer unchanged), append new/replaced members. Original order preserved for surviving;
 new members appended at the end.
+Then every context's `member` is re-pointed at its element of the final slice: compaction
+shifts survivors, and appends may reuse their old slots. Later steps of the same pass
+(`updateEffectiveLayout`, `EvacuationBlock`) read members through these pointers.
 
 **`writebackDatameshFromContext`** — copies scalar parameters back: q, qmr, multiattach,
 systemNetworkNames.

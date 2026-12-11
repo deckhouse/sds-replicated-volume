@@ -532,7 +532,9 @@ func buildContexts(
 // Structural changes (members added, removed, or replaced) are detected via
 // pointer comparison and applied by compacting the original slice and appending
 // new members. Original member order is preserved; new members are appended
-// at the end. The original backing array is reused when possible.
+// at the end. The original backing array is reused when possible. Afterwards
+// every context's member points into the final slice, so later steps of the
+// same pass (effective layout, EvacuationBlock) read the right member.
 //
 // Change detection for patching is the caller's responsibility (DeepCopy base
 // + merge patch diff).
@@ -586,6 +588,13 @@ func writebackMembersFromContexts(rv *v1alpha1.ReplicatedVolume, gctx *globalCon
 	for id := range newIDs.All() {
 		rc := gctx.replicas[id]
 		rv.Status.Datamesh.Members = append(rv.Status.Datamesh.Members, *rc.member)
+	}
+
+	// Compaction shifted survivors and appends may reuse their old slots:
+	// re-point every context at its own element of the final slice.
+	members := rv.Status.Datamesh.Members
+	for i := range members {
+		gctx.replicas[members[i].ID()].member = &members[i]
 	}
 }
 

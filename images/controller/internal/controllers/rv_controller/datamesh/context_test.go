@@ -587,8 +587,49 @@ var _ = Describe("writebackMembersFromContexts", func() {
 		Expect(rv.Status.Datamesh.Members).To(HaveLen(2))
 		Expect(rv.Status.Datamesh.Members[0].Name).To(Equal("rv-1-0"))
 		Expect(rv.Status.Datamesh.Members[1].Name).To(Equal("rv-1-5"))
+		expectMembersPointIntoStatus(rv, p.Global())
+	})
+
+	It("re-points survivors after removing a non-last member, so the same pass reads the right types", func() {
+		rv := &v1alpha1.ReplicatedVolume{
+			Status: v1alpha1.ReplicatedVolumeStatus{
+				Configuration: minimalConfig,
+				Datamesh: v1alpha1.ReplicatedVolumeDatamesh{
+					Members: []v1alpha1.DatameshMember{
+						{Name: "rv-1-0", NodeName: "node-a", Type: v1alpha1.DatameshMemberTypeDiskful},
+						{Name: "rv-1-1", NodeName: "node-b", Type: v1alpha1.DatameshMemberTypeDiskful},
+						{Name: "rv-1-2", NodeName: "node-c", Type: v1alpha1.DatameshMemberTypeTieBreaker},
+					},
+				},
+			},
+		}
+		rvrs := []*v1alpha1.ReplicatedVolumeReplica{
+			{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-0"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{NodeName: "node-a"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-1"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{NodeName: "node-b"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-2"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{NodeName: "node-c"}},
+		}
+		p := buildContexts(rv, nil, rvrs, nil, FeatureFlags{}, nil)
+
+		p.Replica(0).member = nil
+		writebackMembersFromContexts(rv, p.Global())
+
+		Expect(rv.Status.Datamesh.Members).To(HaveLen(2))
+		expectMembersPointIntoStatus(rv, p.Global())
+		var el v1alpha1.ReplicatedVolumeEffectiveLayout
+		updateEffectiveLayout(p.Global(), &el)
+		Expect(el.TotalVoters).To(Equal(int8(1)))
+		Expect(el.TotalTieBreakers).To(Equal(int8(1)))
 	})
 })
+
+// expectMembersPointIntoStatus checks that each member context points at its own status element.
+func expectMembersPointIntoStatus(rv *v1alpha1.ReplicatedVolume, gctx *globalContext) {
+	GinkgoHelper()
+	for i := range rv.Status.Datamesh.Members {
+		m := &rv.Status.Datamesh.Members[i]
+		Expect(gctx.replicas[m.ID()].member).To(BeIdenticalTo(m), "context of %s", m.Name)
+	}
+}
 
 var _ = Describe("writebackDatameshFromContext", func() {
 	It("writes scalar parameters back to rv", func() {
