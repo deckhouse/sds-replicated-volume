@@ -30,16 +30,18 @@ if [ "$holder" != "$K8S_AWAIT_ELECTION_IDENTITY" ]; then
   exit 0
 fi
 
-# A new leader loads the database for minutes before its API answers: an unavailable API must not restart it.
+# A new leader loads the database for minutes and a busy one answers slowly: an unavailable or slow API must not restart it.
+# Each request is bounded so the whole probe stays under its 60 s timeout.
+LINSTOR_REQUEST_TIMEOUT_SECONDS="${LINSTOR_REQUEST_TIMEOUT_SECONDS:-20}"
 # Sometimes nodes can be shown as Online without established connection to them.
 # This is a workaround for https://github.com/LINBIT/linstor-server/issues/331, https://github.com/LINBIT/linstor-server/issues/219
-nodes=$(linstor -m --output-version=v1 node list) || exit 0
+nodes=$(timeout "$LINSTOR_REQUEST_TIMEOUT_SECONDS" linstor -m --output-version=v1 node list) || exit 0
 satellites=$(printf '%s' "$nodes" | jq -r '.[][] | select(.type == "SATELLITE" and .connection_status == "ONLINE").name' 2>/dev/null) || exit 0
 if [ -z "$satellites" ]; then
   exit 0
 fi
 
-pools=$(linstor -m --output-version=v1 storage-pool list -s DfltDisklessStorPool -n $satellites) || exit 0
+pools=$(timeout "$LINSTOR_REQUEST_TIMEOUT_SECONDS" linstor -m --output-version=v1 storage-pool list -s DfltDisklessStorPool -n $satellites) || exit 0
 reports=$(printf '%s' "$pools" | jq -r '.[][].reports[]?.message' 2>/dev/null) || exit 0
 if printf '%s\n' "$reports" | grep -q 'No active connection to satellite'; then
   exit 1

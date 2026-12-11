@@ -21,7 +21,7 @@ class LinstorLivenessTest(unittest.TestCase):
 [ "${MOCK_API_STATUS:-0}" = 0 ] || exit "$MOCK_API_STATUS"
 printf '%s' "$MOCK_LEASE_JSON"''')
         self.mock("linstor", '''printf '%s\\n' "$*" >> "$MOCK_CALL_LOG"
-[ "${MOCK_LINSTOR_HANG:-0}" = 0 ] || sleep 30
+[ "${MOCK_LINSTOR_HANG:-0}" = 0 ] || exec sleep 30
 [ "${MOCK_LINSTOR_STATUS:-0}" = 0 ] || exit "$MOCK_LINSTOR_STATUS"
 case "$*" in *storage-pool*) printf '%s' "$MOCK_POOLS_JSON";; *) printf '%s' "$MOCK_NODES_JSON";; esac''')
         self.env = {
@@ -75,6 +75,10 @@ case "$*" in *storage-pool*) printf '%s' "$MOCK_POOLS_JSON";; *) printf '%s' "$M
             with self.subTest(overrides=overrides):
                 result = self.run_probe(**overrides)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_slow_leader_api_passes_within_probe_timeout(self):
+        result = self.run_probe(MOCK_LINSTOR_HANG="1", LINSTOR_REQUEST_TIMEOUT_SECONDS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_leader_rejects_disconnected_satellite(self):
         pools = json.dumps([[{"reports": [{"message": "No active connection to satellite"}]}]])
