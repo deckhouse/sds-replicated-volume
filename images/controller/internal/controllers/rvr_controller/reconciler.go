@@ -36,6 +36,7 @@ import (
 	obju "github.com/deckhouse/sds-replicated-volume/api/objutilv1"
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/indexes"
+	"github.com/deckhouse/sds-replicated-volume/lib/go/common/kubutils/cachelag"
 	"github.com/deckhouse/sds-replicated-volume/lib/go/common/reconciliation/flow"
 )
 
@@ -48,6 +49,10 @@ type Reconciler struct {
 	scheme            *runtime.Scheme
 	log               logr.Logger
 	agentPodNamespace string
+
+	// writes remembers every state the API server returned for a replica after
+	// a write of this controller, for as long as the informer cache is behind it.
+	writes cachelag.Tracker[*v1alpha1.ReplicatedVolumeReplica]
 }
 
 var _ reconcile.Reconciler = (*Reconciler)(nil)
@@ -72,6 +77,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	rvr, err := r.getRVR(rf.Ctx(), req.Name)
 	if err != nil {
 		return rf.Fail(err).ToCtrl()
+	}
+	if rvr == nil {
+		r.writes.Forget(req.NamespacedName)
+	} else {
+		// The cache may not have delivered this controller's previous write of
+		// the replica yet. Work from what the API server returned for it then,
+		// or a status that is back to the cached value is never written: the
+		// ensure functions find nothing to change, and the pending event of the
+		// previous write is a pure status update the predicates drop.
+		rvr = r.writes.Latest(rvr)
 	}
 
 	drbdr, err := r.getDRBDR(rf.Ctx(), req.Name)
@@ -739,11 +754,19 @@ func (r *Reconciler) getRVR(ctx context.Context, name string) (*v1alpha1.Replica
 }
 
 func (r *Reconciler) patchRVR(ctx context.Context, obj, base *v1alpha1.ReplicatedVolumeReplica) error {
-	return r.cl.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	if err := r.cl.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	r.writes.Remember(obj)
+	return nil
 }
 
 func (r *Reconciler) patchRVRStatus(ctx context.Context, obj, base *v1alpha1.ReplicatedVolumeReplica) error {
-	return r.cl.Status().Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	if err := r.cl.Status().Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	r.writes.Remember(obj)
+	return nil
 }
 
 // --- DRBDResource (DRBDR) ---

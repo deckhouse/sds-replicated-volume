@@ -35,6 +35,7 @@ import (
 	obju "github.com/deckhouse/sds-replicated-volume/api/objutilv1"
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/pkg/drbdutils"
+	"github.com/deckhouse/sds-replicated-volume/lib/go/common/kubutils/cachelag"
 	"github.com/deckhouse/sds-replicated-volume/lib/go/common/reconciliation/flow"
 )
 
@@ -46,6 +47,10 @@ type Reconciler struct {
 	portRegistry *PortRegistry
 	caches       *Caches
 	configured   *configuredDRBDRTracker
+
+	// writes remembers every state the API server returned for a resource after
+	// a write of this reconciler, for as long as the informer cache is behind it.
+	writes cachelag.Tracker[*v1alpha1.DRBDResource]
 }
 
 var _ reconcile.TypedReconciler[DRBDReconcileRequest] = (*Reconciler)(nil)
@@ -106,6 +111,7 @@ func (r *Reconciler) Reconcile(
 		// The object may have left without this agent removing its finalizer; release its
 		// metrics-only tracker entry here, where only the name is known.
 		r.configured.forget(req.Name)
+		r.writes.Forget(client.ObjectKey{Name: req.Name})
 		return r.reconcileOrphanDRBD(rf.Ctx(), req.Name).ToCtrl()
 	}
 
@@ -158,6 +164,13 @@ func (r *Reconciler) reconcileDRBDR(
 ) (outcome flow.ReconcileOutcome) {
 	rf := flow.BeginReconcile(ctx, "drbdr", "name", drbdr.Name)
 	defer rf.OnEnd(&outcome)
+
+	// The cache may not have delivered this reconciler's previous write of the
+	// resource yet. Work from what the API server returned for it then, or a
+	// status that is back to the cached value is never written: it equals the
+	// cached one, and the pending event of the previous write is a pure status
+	// update the predicates drop.
+	drbdr = r.writes.Latest(drbdr)
 
 	maintenanceMode := drbdr.IsUnderMaintenance()
 
@@ -780,7 +793,11 @@ func (r *Reconciler) patchDRBDR(
 	} else {
 		patch = client.MergeFrom(base)
 	}
-	return r.cl.Patch(ctx, obj, patch)
+	if err := r.cl.Patch(ctx, obj, patch); err != nil {
+		return err
+	}
+	r.writes.Remember(obj)
+	return nil
 }
 
 // patchDRBDRStatus patches the status subresource.
@@ -795,7 +812,11 @@ func (r *Reconciler) patchDRBDRStatus(
 	} else {
 		patch = client.MergeFrom(base)
 	}
-	return r.cl.Status().Patch(ctx, obj, patch)
+	if err := r.cl.Status().Patch(ctx, obj, patch); err != nil {
+		return err
+	}
+	r.writes.Remember(obj)
+	return nil
 }
 
 // convergeDRBDState executes DRBD actions to converge to the target state.
