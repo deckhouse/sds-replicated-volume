@@ -159,11 +159,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	controller.NewLinstorResourcesWatcher(mgr, lc, cfgParams.LinstorResourcesReconcileInterval, log)
-	log.Info("the NewLinstorResourcesWatcher controller starts")
+	if err = controller.NewLinstorResourcesWatcher(mgr, lc, cfgParams.LinstorResourcesReconcileInterval, log); err != nil {
+		log.Error("failed to register the NewLinstorResourcesWatcher controller", logger.Err(err))
+		os.Exit(1)
+	}
+	log.Info("the NewLinstorResourcesWatcher controller is registered")
 
-	controller.RunReplicatedStorageClassWatcher(mgr, lc, cfgParams.ReplicatedStorageClassWatchInterval, log)
-	log.Info("the RunReplicatedStorageClassWatcher controller starts")
+	if err = controller.RunReplicatedStorageClassWatcher(mgr, lc, cfgParams.ReplicatedStorageClassWatchInterval, log); err != nil {
+		log.Error("failed to register the RunReplicatedStorageClassWatcher controller", logger.Err(err))
+		os.Exit(1)
+	}
+	log.Info("the RunReplicatedStorageClassWatcher controller is registered")
 
 	if err = mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error("unable to set up health check", logger.Err(err))
