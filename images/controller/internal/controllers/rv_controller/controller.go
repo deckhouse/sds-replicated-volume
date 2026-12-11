@@ -18,6 +18,7 @@ package rvcontroller
 
 import (
 	"context"
+	"slices"
 
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,12 +69,63 @@ func BuildController(mgr manager.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(mapRSPToRVs(cl)),
 			builder.WithPredicates(rspPredicates()...),
 		).
+		Watches(
+			&v1alpha1.ReplicatedNodeEviction{},
+			handler.EnqueueRequestsFromMapFunc(mapRNEToRVs(cl)),
+			builder.WithPredicates(rnePredicates()...),
+		).
 		Owns(&v1alpha1.DRBDResourceOperation{}, builder.WithPredicates(drbdrOpPredicates()...)).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 10,
 			RateLimiter:             controlleroptions.DefaultRateLimiter(),
 		}).
 		Complete(rec)
+}
+
+// mapRNEToRVs wakes marked volumes on cancellation and volumes with replicas on
+// live request nodes. Creation also matters if a request was deleted before its
+// finalizer was installed and recreated before RSP cleared its Evicting flag.
+func mapRNEToRVs(cl client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		rne, ok := obj.(*v1alpha1.ReplicatedNodeEviction)
+		if !ok || rne == nil {
+			return nil
+		}
+		var rvList v1alpha1.ReplicatedVolumeList
+		if err := cl.List(ctx, &rvList,
+			client.MatchingFields{indexes.IndexFieldRVByEvictionMoveNodeName: rne.Name},
+			client.UnsafeDisableDeepCopy,
+		); err != nil {
+			log.FromContext(ctx).Error(err, "mapRNEToRVs: failed to list RVs", "rne", rne.Name)
+			return nil
+		}
+		names := make([]string, 0, len(rvList.Items))
+		for i := range rvList.Items {
+			names = append(names, rvList.Items[i].Name)
+		}
+		if rne.DeletionTimestamp.IsZero() {
+			var rvrList v1alpha1.ReplicatedVolumeReplicaList
+			if err := cl.List(ctx, &rvrList,
+				client.MatchingFields{indexes.IndexFieldRVRByNodeName: rne.Name},
+				client.UnsafeDisableDeepCopy,
+			); err != nil {
+				log.FromContext(ctx).Error(err, "mapRNEToRVs: failed to list RVRs", "rne", rne.Name)
+			} else {
+				for i := range rvrList.Items {
+					if name := rvrList.Items[i].Spec.ReplicatedVolumeName; name != "" {
+						names = append(names, name)
+					}
+				}
+			}
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		requests := make([]reconcile.Request, 0, len(names))
+		for _, name := range names {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		}
+		return requests
+	}
 }
 
 // mapRSPToRVs maps a ReplicatedStoragePool change to every ReplicatedVolume placed on it.

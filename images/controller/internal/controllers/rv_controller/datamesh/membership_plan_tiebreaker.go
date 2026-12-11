@@ -60,8 +60,7 @@ func registerTieBreakerPlans(
 		Group(v1alpha1.ReplicatedVolumeDatameshTransitionGroupNonVotingMembership).
 		Init(setReplicaType(v1alpha1.ReplicaTypeTieBreaker)).
 		DisplayName("Leaving datamesh").
-		Guards(commonRemoveGuards...).
-		Guards(loseTBGuards...).
+		Guards(removeTieBreakerGuards...).
 		Steps(
 			mrStep("TB → ✕",
 				removeMember,

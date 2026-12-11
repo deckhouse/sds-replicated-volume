@@ -44,7 +44,7 @@ import (
 const RSPControllerName = "rsp-controller"
 
 // BuildController registers the RSP controller with the manager.
-// It sets up watches on ReplicatedStoragePool, Node, LVMVolumeGroup, and agent Pod resources.
+// It sets up watches on ReplicatedStoragePool, Node, LVMVolumeGroup, agent Pod, and ReplicatedNodeEviction resources.
 // SDN integration additionally watches NodeNetworkStatus and SystemNetwork when both Kinds are available.
 func BuildController(mgr manager.Manager) error {
 	cfg, err := env.GetConfig()
@@ -65,6 +65,11 @@ func BuildController(mgr manager.Manager) error {
 	b := builder.ControllerManagedBy(mgr).
 		Named(RSPControllerName).
 		For(&v1alpha1.ReplicatedStoragePool{}, builder.WithPredicates(rspPredicates()...)).
+		Watches(
+			&v1alpha1.ReplicatedNodeEviction{},
+			handler.EnqueueRequestsFromMapFunc(mapRNEToRSP(cl)),
+			builder.WithPredicates(rnePredicates()...),
+		).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(mapNodeToRSP(cl)),
@@ -252,20 +257,38 @@ func mapAgentPodToRSP(cl client.Client, podNamespace string) handler.MapFunc {
 		}
 
 		// Only reconcile RSPs where this node is in EligibleNodes.
-		var rspList v1alpha1.ReplicatedStoragePoolList
-		if err := cl.List(ctx, &rspList, client.MatchingFields{
-			indexes.IndexFieldRSPByEligibleNodeName: nodeName,
-		}); err != nil {
-			log.FromContext(ctx).Error(err, "mapAgentPodToRSP: failed to list RSPs", "node", nodeName)
+		return requestsForRSPsWithEligibleNode(ctx, cl, nodeName, "mapAgentPodToRSP")
+	}
+}
+
+// mapRNEToRSP maps an eviction request to pools already containing its node.
+func mapRNEToRSP(cl client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		rne, ok := obj.(*v1alpha1.ReplicatedNodeEviction)
+		if !ok || rne == nil {
 			return nil
 		}
-
-		requests := make([]reconcile.Request, 0, len(rspList.Items))
-		for i := range rspList.Items {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&rspList.Items[i]),
-			})
-		}
-		return requests
+		return requestsForRSPsWithEligibleNode(ctx, cl, rne.Spec.NodeName, "mapRNEToRSP")
 	}
+}
+
+// requestsForRSPsWithEligibleNode returns requests for the RSPs whose EligibleNodes contain nodeName.
+// caller names the map function in the error log.
+func requestsForRSPsWithEligibleNode(ctx context.Context, cl client.Client, nodeName, caller string) []reconcile.Request {
+	var rspList v1alpha1.ReplicatedStoragePoolList
+	if err := cl.List(ctx, &rspList,
+		client.MatchingFields{indexes.IndexFieldRSPByEligibleNodeName: nodeName},
+		client.UnsafeDisableDeepCopy,
+	); err != nil {
+		log.FromContext(ctx).Error(err, caller+": failed to list RSPs", "node", nodeName)
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(rspList.Items))
+	for i := range rspList.Items {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&rspList.Items[i]),
+		})
+	}
+	return requests
 }

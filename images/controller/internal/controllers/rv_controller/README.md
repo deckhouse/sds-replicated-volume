@@ -159,6 +159,8 @@ Reconcile (root) [Pure orchestration]
 │   ├── datamesh.ProcessTransitions (membership, quorum, attachment, network)
 │   │   └── see datamesh/README.md
 │   ├── datamesh.EvacuationBlock (reuse the final dispatch verdict for placement reporting)
+│   ├── computeTargetEvictionMoves → status.evictionMoves (adopt replacements; clear cancelled/completed moves)
+│   ├── reconcileDeleteCancelledEvictionReplacements [Target-state driven] (unjoined replacements without a live RNE)
 │   ├── computeTargetEvacuatedReplicaNames → status.evacuatedReplicas (in memory)
 │   ├── computeEvacuatedReplicaRemovalPending → ContinueAndRequeue (retirement after persistence)
 │   ├── reconcileRVAConditionsFromDatameshReplicaContext [In-place reconciliation] ← details
@@ -170,9 +172,12 @@ Reconcile (root) [Pure orchestration]
 │   │   └── patchRVAStatus
 │   ├── reconcileDeleteAccessReplicas [Pure orchestration] ← details
 │   └── reconcileLayoutConvergence [Target-state driven] (≤1 whitelisted action/pass; ContinueAndRequeue after acting)
-│       ├── computeTargetLayoutAction (pure decision: P1 retype D→TB / P2 create TB / P3 create D / P4 remove surplus TB / P5 remove surplus D / none; also drives the condition)
+│       ├── computeTargetLayoutAction (pure decision: P1 retype D→TB / P2 create TB / P3 create D / P4 remove surplus TB / P5 remove surplus D / eviction move / none; also drives the condition)
+│       │   ├── computeActualEvictees (live RNE nodes + RSP flags / persisted move markers, sorted)
+│       │   ├── computeTargetLayoutActionForEvictees (ordered decisions; the caller adds move identities to every report)
+│       │   ├── computeTargetEvictionAction (class description for D/TB; D before TB; marker / replacement / guarded evictee removal or Access demotion; excludes P4/P5)
 │       │   ├── hasLayoutChangingTransition (classified by the transition's replica types, not by Group)
-│       │   ├── selectRetypeCandidate (exclude attached + gain-side zone placement + lose-side zone quorum; lexicographically last name)
+│       │   ├── selectRetypeCandidate (D evictees only while present; exclude attached + gain-side zone placement + lose-side zone quorum; lexicographically last name)
 │       │   │   └── isRetypeToTieBreakerZoneQuorumSafe (mirrors guardZoneFTTPreservedForRetypeToTieBreaker)
 │       │   ├── pendingRetypeToTieBreakerMemberNames (any pending retype → Converging; also names it) / countPendingTieBreakerCreations
 │       │   ├── pendingRetypeToDiskfulMemberNames (the other direction: vestibule / manual retype) / countPendingDiskfulCreations
@@ -187,7 +192,9 @@ Reconcile (root) [Pure orchestration]
 │       │   │   ├── computeActualPendingDiskfulSchedulingFailure (current Scheduled=False → the scheduler's summary)
 │       │   │   └── computeActualPendingDiskfulResyncSlotWait (Scheduled=Unknown/WaitingForResyncSlot → not a verdict)
 │       │   └── isMemberAttached
-│       ├── P1: base := rvr.DeepCopy(); applyRVRRetypeToTieBreaker (type=TieBreaker + clear LVG/ThinPool); patchRVR  (ChangeRole → DMTE drives it)
+│       ├── eviction: persist marker + requeue → create Diskful/TieBreaker and bind replacement → delete or demote only the ready evictee
+│       ├── attached eviction: ToAccessReadiness → applyRVRRetype (type=Access + clear LVG/ThinPool) → patchRVR
+│       ├── P1: base := rvr.DeepCopy(); applyRVRRetype (type=TieBreaker + clear LVG/ThinPool); patchRVR  (ChangeRole → DMTE drives it)
 │       ├── P2: newRVR(..., TieBreaker, "") → SetControllerRef → createRVR → insertRVRSorted; AlreadyExists → Info + requeue
 │       ├── P3: newRVR(..., Diskful, "") → SetControllerRef → createRVR → insertRVRSorted; AlreadyExists → Info + requeue
 │       └── P4/P5: deleteRVR (the finalizer holds it; rvr_controller turns the deletion into a Leave and the datamesh removes the member)
@@ -293,6 +300,202 @@ re-derivations left are the independent cross-checks in the e2e selftests
 (`pkg/framework/selftest/layout_test.go` and `pkg/framework/selftest/emulate_preexisting_test.go`),
 which recompute the expected layout by hand to validate the real cluster state against
 `ExpectedReplicas()` rather than to reuse the formula.
+
+## Planned node eviction
+
+An **evictee** is a `Diskful`, `LiminalDiskful` or `TieBreaker` datamesh member with a
+non-deleting RVR and a live `ReplicatedNodeEviction` for its node (RNE name equals node name;
+no `deletionTimestamp`). The node must also have `Evicting=true` in the pool's
+`status.eligibleNodes`, or the member must already appear in `rv.status.evictionMoves`.
+`computeActualEvictees` returns these members in replica-name order. With no RSP, persisted
+markers still identify evictees if their RNE is live. RSC `Manual` and `RollingRepair` strategies,
+and manually configured volumes without an RSC, use the same path.
+Access, ShadowDiskful and LiminalShadowDiskful members are not evictees. A running add plan
+owns its sD; after that plan finishes and the member becomes D, it is eligible for eviction.
+Datamesh continues to choose between classic and via-sD add plans.
+
+### Persisted moves
+
+`status.evictionMoves` is an atomic list sorted by `replicaName`:
+
+| Field | Meaning |
+|-------|---------|
+| `replicaName` | The evictee being moved |
+| `nodeName` | Its original node, retained through departure and RVR cleanup |
+| `replacementName` | The replacement RVR; empty until creation or adoption |
+
+Convergence first chooses `layoutActionStartEvictionMove`, writes a marker without a replacement
+and requeues. Only the next pass, after reading the persisted marker, creates a Diskful or
+TieBreaker RVR with no node or backing storage. The existing scheduler chooses placement. The
+creation pass binds the new RVR's name to the marker. Both writes use the root RV status patch.
+
+The two passes ensure that the resync limiter can see a D move before the scheduler sees its
+replacement. D/D∅ markers supply a claim of class `Eviction`, below `Deficit`, until enough
+voters are UpToDate. **TB markers supply no resync claim:** a TB move copies no data.
+
+After `ProcessTransitions`, `computeTargetEvictionMoves` maintains existing markers. If Create
+succeeded but the status patch failed, or a stale-cache Create returned `AlreadyExists`, the next
+pass adopts an in-flight RVR of the evictee's class, whose name is neither an evictee nor a
+replacement in another marker. The class comes from membership (D/D∅ → Diskful, TB → TieBreaker),
+or from the evictee RVR's spec after departure. A replacement is live only while its RVR exists
+and its spec type matches that class; deletion alone does not break the binding. A missing or
+wrong-type replacement can be replaced or rebound. A move is cleared after the evictee
+leaves datamesh **and** its RVR disappears, or after both its member and RVR become Access
+and the RVR's `status.backingVolume` is absent. Until backing-volume cleanup finishes, the
+marker reports `EvictionInProgress`. A running pod may retain the Access RVR.
+
+The root pass reads all RNEs once through the cached client. The resulting set of live node
+names is an explicit input to the pure eviction computations. `computeTargetEvictionMoves`
+also clears any marker whose node has no live RNE, in the same root status patch as other marker
+changes. A stale `Evicting=true` flag without a live RNE cannot identify an evictee or recreate
+the marker. Losing the pool's flag alone does not clear a marker while its RNE remains live:
+this preserves replacement protection after handoff to evacuation.
+
+### Convergence order and removal
+
+The eviction step runs after active layout transitions, promotion/retype, TB replacement and
+pending diskful departures, before the equality check that could report `Converged`.
+A real D deficit goes to P3 first; a TB deficit goes to P1/P2 first. The common gate is
+`actualD >= intendedD && actualTB >= intendedTB`.
+
+**D/D∅ moves precede TB moves within a volume.** As long as any D/D∅ evictee remains, only
+those evictees contribute to `need = intendedD + numberOfDiskfulEvictees - actualD` and only
+the D path runs. No TB marker, replacement or removal is started; an already marked TB move
+waits. Once there are no D/D∅ evictees, the TB path uses
+`needTB = intendedTB + numberOfTBEvictees - actualTB`.
+
+For either class, positive need first waits for an in-flight creation of that class. Otherwise
+it marks the first unmarked evictee, or creates a replacement for the first marker without a
+live replacement. A live replacement that has not joined the counted layout is awaited. If all
+replacements already count and need is still positive, ordinary layout growth goes first: an
+unbound RVR of that class is created and the move reports `EvictionBlocked`.
+
+When need is non-positive, only evictees of the active class can be removed or demoted, in name order:
+
+| Check | D/D∅ path | TB path |
+|-------|-----------|---------|
+| Member and RVR type | Both exactly Diskful; D∅ waits; D/D∅ with spec Access waits for the requested demotion | Both exactly TieBreaker; TB with spec Access waits for the requested demotion |
+| Replacement readiness (before attachment) | Every other D/D∅ is Diskful with an UpToDate backing-volume report | Every other TB is operational |
+| Attached (member `Attached` or live RVA) | Local waits for the pod; otherwise `datamesh.DiskfulToAccessReadiness` → D→A | Local waits for the pod; otherwise `datamesh.TieBreakerToAccessReadiness` → TB→A |
+| Unattached | `datamesh.DiskfulRemovalReadiness` → deletion | `datamesh.TieBreakerRemovalReadiness` → deletion |
+
+For TB, **operational** means a non-deleting RVR at the current datamesh revision,
+`DRBDConfigured=True` for the current generation, and confirmed connections to every data-bearing
+peer (`datamesh.IsTieBreakerOperational`). Merely joining the membership is insufficient.
+The readiness helper checks the same `commonRemoveGuards + loseTBGuards` as
+`RemoveReplica(TB) tiebreaker/v1`. If `intendedTB == 0`, a surplus TB evictee can leave without a
+replacement, under the same checks.
+
+For an attached non-Local evictee, `layoutActionRetypeToAccess` patches `spec.type=Access`
+and clears both LVG and thin-pool spec fields in the same patch, preserving the RVR UID.
+Datamesh runs its existing `d-to-a/v1`, `d-to-a-q-down/v1` or `tb-to-a/v1` plan; the pod keeps
+using the volume over the network. Readiness and the corresponding plans share the same
+guards, with D voter parity chosen by dispatch. A requested demotion reports
+`EvictionInProgress` and includes any datamesh request message; an active marked demotion
+is also progress. With `volumeAccess=Local`, the replica stays until the pod leaves,
+with `EvictionBlocked`. A replacement still syncing is `EvictionInProgress` before this check.
+
+Access remains while the node has a live RVA. Ordinary `reconcileDeleteAccessReplicas` removes
+it after the pod leaves only once membership is Access or absent, and waits for any active
+`ChangeReplicaType` to finish first.
+The controller never evicts or deletes workload pods.
+
+An unattached evictee's RVR is deleted with finalizers intact. The replica controller requests Leave
+and datamesh completes removal normally. There is **no fallback to another member**: while
+evictees exist, P4/P5 do not run, so a blocked evictee never causes removal of its replacement or
+an unrelated member. Marked TB departures report `EvictionInProgress` through the ordinary
+TB replacement step, just as marked D departures do through the diskful departure step.
+
+Several nodes may be evicted concurrently. Within each volume, D precedes TB and candidates are
+ordered by name; across volumes, D replacements share the ordinary resync budget. There is no
+separate eviction concurrency limit or capacity admission check. Lack of eligible placement is
+reported by the scheduler.
+
+### Handoff to evacuation and cancellation
+
+When an evictee leaves its pool, its entire eligible-node entry disappears, including
+`Evicting`. The persisted move still identifies the evictee. With RSC `RollingRepair`, the
+existing evacuation path takes over only when the Node is absent or NotReady beyond grace;
+`guardEvacuation` still gates ForceRemoveReplica. The marker
+survives until both membership and the evictee RVR are gone. An already joined replacement stays
+and counts toward the resulting layout.
+
+RV publishes `HandedOffToEvacuation` in `status.evictionBlockers` for every actual evacuee,
+even while evacuation guards block removal, and for `status.evacuatedReplicas` entries with
+an existing RVR after membership removal. No RNE or move marker is required. The handoff wins
+over another reason for the same replica and is independent of the `SatisfyEligibleNodes`
+verdict. Its message identifies the node, Node absence or NotReady beyond the pool's grace
+period, and the current placement message. If an evacuated node has recovered, the message
+instead explains the already completed membership removal and pending RVR cleanup.
+RNE copies this entry. With Manual, no RSC, or a Ready/within-grace node outside the pool,
+RV publishes no new handoff; RNE reports a normal blockage (`GuardBlocked` when no more
+specific RV reason exists), sets `Blocked=True`, and leaves `status.reason` unset.
+
+While the evictee remains, convergence keeps removal focused on it and never falls back to
+trimming the replacement or a third copy. This also protects an unfinished r1 replacement:
+if the only UpToDate D is on the dead node, `guardEvacuationLiveUpToDate` blocks evacuation and
+`SatisfyEligibleNodes=False/ConflictResolutionBlocked` explains the wait. The replacement stays
+available to finish syncing when the node returns. If an evictee cannot pass a removal guard,
+convergence waits without choosing another copy.
+
+Node/agent unavailability alone is not a `DiskfulRemovalReadiness` refusal. In the tested
+within-grace case with two other UpToDate D members, all removal guards pass and the evictee RVR
+enters deletion. Its finalizers and normal Leave processing still gate cleanup. Repeated passes
+keep both the replacement and the third copy; no alternate removal is attempted while waiting.
+
+Deleting the RNE during handoff cancels the move. When the node is absent from every pool,
+its finalizer can clear the markers without waiting for an `Evicting` flag. RV also clears them
+when it observes the deleting or absent request, including markers written after the finalizer's
+last check. Ordinary P5 then prefers a non-UpToDate D. For r1 with a joined inconsistent replacement and the only UpToDate D
+on the dead node, P5 deletes the replacement and retains the original data copy; that copy can
+serve data after node recovery. This is E13 cancellation, with no rollback or special retention
+of an unfinished replacement after its marker is removed.
+
+A replacement that has not joined is deleted on cancellation instead of being left to P5. Without
+space for it, it would stay unscheduled forever, and convergence never deletes an unjoined creation
+(see [Diskful copies in flight](#diskful-copies-in-flight)). On a node with many volumes, every
+volume would keep such a replica. The marker cannot identify the replacement here, because the
+RNE finalizer may clear it before RV observes the cancellation, and a paused volume does not run
+RV at all. Instead, the replacement RVR carries the `EvictionReplacementNodeAnnotationKey`
+annotation with the evictee's node, set at creation; layout growth and P3 creations do not get it.
+`reconcileDeleteCancelledEvictionReplacements` deletes an annotated RVR when its node has no live RNE,
+it is neither a member nor leaving (`isRVRMemberOrLeavingDatamesh`), and no retained move names it
+as its replacement. AddReplica creates the member in its first step, so a non-member has no join in
+progress. A replacement adopted by a live move off another node is kept by the last check. After
+deletion, P5 handles joined replacements as described above.
+
+### Layout changes during eviction
+
+For r2→r3, a TB evictee is not reserved for in-place promotion: P3 creates a new D, then the
+surplus TB evictee leaves through the TB path. A reservation already expressed as `spec.type=Diskful`
+is cancelled only if it has no LVG, thin pool, backing volume or datamesh replica request.
+The same predicate handles cancellation after a target reversal. **Known limitation:** if storage
+was prepared before `Evicting`, the existing promotion/recovery behavior remains; the reservation
+is not cancelled automatically, and eviction may wait on that promotion and its guards.
+
+While D evictees remain, P1 selects only among them for D→TB, choosing the lexicographically last
+admissible evictee. Attachment and zone checks still apply. If none is admissible, it waits with
+`MembershipLayoutConverged=False/Converging` and `SatisfyEligibleNodes=False/EvictionBlocked`, naming
+the evictees and their refusal reason; it never retypes the replacement or a third copy instead.
+An admissible retype removes data from the evicting node without a resync, and the resulting TB
+then moves through the TB path. If it already has a marker, that marker becomes a TB move: its
+former D replacement no longer matches the class and remains an ordinary data copy.
+
+### Progress reports
+
+The eviction step reports `MembershipLayoutConverged=False/Converging`, naming the evictee, node,
+replacement and wait. Current replacement `Scheduled=False` gives `CannotConverge`. D's
+`WaitingForResyncSlot` remains `Converging`. `SatisfyEligibleNodes` uses the same decision:
+
+- `EvictionInProgress`: persisting a marker, creating/joining the move's own replacement,
+  waiting for D resync or TB operational readiness, requesting/running D→A or TB→A, or cleaning up a marked evictee and its backing resources.
+- `EvictionBlocked`: real deficits or unrelated layout work first, unrelated creation in flight,
+  scheduler failure or a resync-slot wait, Local attachment, or a refusing removal/demotion guard.
+
+`UpToDate voters n/m` adds only markers whose evictee is still a D/D∅ member to the configured
+D count in `m`; TB moves never increase that data-copy target. Configuration and `maxParallel`
+rollout admission are unchanged: an admitted volume holds its slot until convergence.
+Earlier convergence steps retain their existing reasons, with move identities added to messages.
 
 ## Evacuation
 
@@ -691,7 +894,10 @@ and **not** by `Group`: `ForceRemoveReplica` lives in the `Emergency` group, so 
    At matching D counts it reports `False/CannotConverge`: deletion is not rolled back automatically.
    This check follows promotion/retypes and TB replacement so those recovery steps retain priority,
    but precedes equality and P4/P5. A real diskful deficit still reaches P3 and its in-flight checks.
-6. Equal layout counts **and no diskful creation in flight** → `Converged`; otherwise P1–P5 below.
+6. Eviction (D/D∅ before TB), unless a real D or TB deficit must go to P3 or P1/P2 first:
+   persist a move, create/wait for its replacement, or remove/demote only a ready evictee. P4/P5 are
+   excluded while evictees exist; see [Planned node eviction](#planned-node-eviction).
+7. Equal layout counts **and no diskful creation in flight or evictee** → `Converged`; otherwise P1–P5 below.
 
 The ordering keeps a counted layout from looking settled while membership is changing. A retype,
 TB replacement, pending diskful creation, or diskful deletion can all coexist with matching counts.
@@ -700,9 +906,9 @@ or Access activity does not itself block `Converged`.
 
 | Status | Reason | When |
 |--------|--------|------|
-| True | Converged | Actual layout matches the intended layout, no layout-changing transition is running, no retype is pending and no diskful copy is being created or deleted (unrelated transitions do not affect this) |
-| False | Converging | A layout change is in flight: a layout-changing transition is running, a retype is pending (requested in this or an earlier pass), a tie-breaker creation is pending, or a diskful copy is being created, waiting for a resync slot, or leaving at surplus D counts; orphan cleanup also waits here |
-| False | CannotConverge | A whitelist pattern applies but no admissible candidate exists (all diskful replicas are attached, no zone can host a tie-breaker, the retype would break zone quorum, or the pending replica — a tie-breaker, a replacement for a terminating one, or a diskful copy — has a current `Scheduled=False`); P5 removal violates GMDR/FTT or zone guards; or a diskful deletion remains at matching D counts after a configuration reversal/manual deletion |
+| True | Converged | Actual layout matches the intended layout, no layout-changing transition is running, no evictee exists, no retype is pending and no diskful copy is being created or deleted (unrelated transitions do not affect this) |
+| False | Converging | A layout change is in flight: a layout-changing transition is running, a retype is pending (requested in this or an earlier pass), a tie-breaker creation is pending, or a diskful copy is being created, waiting for a resync slot, or leaving at surplus D counts; orphan cleanup and eviction also wait here |
+| False | CannotConverge | P1 without D evictees has no admissible candidate (all diskful replicas are attached, no zone can host a tie-breaker, or the retype would break zone quorum); a pending replica — a tie-breaker, a replacement for a terminating one, or a diskful copy — has a current `Scheduled=False`; P5 removal violates GMDR/FTT or zone guards; or a diskful deletion remains at matching D counts after a configuration reversal/manual deletion |
 | False | TransitionUnsupported | Layout mismatches outside the whitelist; no supported automatic transition (manual intervention required) |
 | Unknown | VolumeDeleting | The volume is being deleted; convergence is no longer evaluated |
 
@@ -889,9 +1095,9 @@ state.
 
 Indicates whether every datamesh member sits where the storage pool and the volume's topology allow.
 Set by `reconcilePlacementConditions`, which is the **single writer** of this condition and of
-`status.eligibleNodesViolations`.
+`status.eligibleNodesViolations` and `status.evictionBlockers`.
 
-On deletion the condition **and** the violations list are **frozen** at their last value
+On deletion the condition and both lists are **frozen** at their last value
 (`computeSatisfyEligibleNodesReport` returns `present=false`), so the list never outlives the
 condition that explains it.
 
@@ -900,14 +1106,67 @@ condition that explains it.
 | — | (absent) | `status.configuration` is nil, or the RSP view is unavailable — nothing has been evaluated yet |
 | False | ConflictResolutionInProgress | The RV's `status.evacuatedReplicas` names a non-member and D/TB membership or the intended UpToDate voter count is not yet restored; or a `RemoveReplica` / `ForceRemoveReplica` targets a current offending member |
 | False | ConflictResolutionBlocked | The selected evacuee fails a safety guard; the message names the member, node and first blocking guard |
-| True | SatisfyEligibleNodes | No violations and none of the evacuation states above |
+| False | EvictionInProgress | A live-node evictee is being replaced, its replacement is joining, syncing, or becoming operational, or the evictee is demoting to Access, leaving, or waiting for backing-volume cleanup |
+| False | EvictionBlocked | Eviction waits for a D/TB deficit or unrelated layout work, replacement scheduling or a resync slot, a Local attached evictee, or a refusing removal/demotion guard |
+| True | SatisfyEligibleNodes | No violations and no active evacuation or eviction |
 | False | InConflictWithEligibleNodes | Other violations with no recognized repair, including Manual strategy and live-node label, zone or storage conflicts |
 
 Rules are evaluated in order: deletion freezes the report; missing configuration or RSP leaves it
-unevaluated; replacement after evacuation takes precedence over a removal of an offending member;
-both precede Blocked, then success or a generic conflict. Maintenance bypasses this
-reporter and freezes it as well. Blocked does not wait for the RVR eligibility condition
-to catch up: they use the same Node-based candidate and guard verdict as dispatch.
+unevaluated; evacuation replacement and a blocked evacuee come first (rules 4–5); planned eviction
+is rule 6, before generic offender removal, success and generic conflict. A dead-node evacuation
+therefore stays visible during a planned move. Maintenance bypasses this reporter and freezes it.
+Evacuation blocking uses the same Node-based candidate and guard verdict as dispatch, without
+waiting for the RVR eligibility condition to catch up.
+
+Eviction uses the separate `evictionReport` returned by `computeTargetLayoutAction`, the same
+pure decision used by convergence. Its ordered branches classify the wait; the condition does
+not repeat deficit, scheduling, attachment or removal-guard decisions. A replacement's own add
+transition (including its Access vestibule) is progress; unrelated layout work is blocked.
+`WaitingForResyncSlot` is blocked even though `MembershipLayoutConverged` remains `Converging`.
+Stale scheduler verdicts are ignored. Messages name evictee, node and replacement, explain the
+current step, and include UpToDate voters against the intended copies plus evictees still in the
+mesh. Other eligibility violations are appended with `; ` and retained in the violation list.
+A persisted move stays visible through RVR teardown after the evictee leaves membership,
+or through backing-volume teardown after the evictee becomes Access.
+`Evicting` alone creates no eligibility violation: the node remains in the pool.
+
+`reconcilePlacementConditions` computes the eviction report and passes it explicitly to
+`computeSatisfyEligibleNodesReport`; the latter does not evaluate convergence. The membership
+report carries only `MembershipLayoutConverged` fields. `applyEvictionBlockers` writes the typed
+inventory in the same status patch as `SatisfyEligibleNodes`. An unevaluated report leaves the
+list untouched. Eviction blockers clear outside `EvictionBlocked`; evacuation handoffs are
+merged independently and may accompany any evaluated verdict, including success.
+
+`status.evictionBlockers` has one entry per actual evictee from `computeActualEvictees` or
+retained move whose evictee RVR still exists when `SatisfyEligibleNodes=False/EvictionBlocked`,
+plus actual evacuees and evacuated replicas with an RVR regardless of that verdict. Entries
+are sorted by `replicaName`, without duplicates. Only `rv_controller` writes the list. The rules
+are shared by Diskful and TieBreaker moves; handoff has the highest priority:
+
+| Reason | Per-evictee observation | Message |
+|--------|------------------------|---------|
+| `HandedOffToEvacuation` | Actual evacuee, or `evacuatedReplicas` entry with an existing RVR | Node and evacuation cause, or pending cleanup after recovery, plus the current `SatisfyEligibleNodes` message |
+| `NoEligibleNode` | Its bound `move.ReplacementName` has current `Scheduled=False` | Replacement name plus scheduler message, or scheduler reason when the message is empty |
+| `WaitingForResyncSlot` | Its bound replacement has current `Scheduled=Unknown/WaitingForResyncSlot` | Replacement name plus limiter message, or its reason |
+| `WaitingForPodToLeave` | Convergence reached this evictee's attached branch with `volumeAccess=Local` | Replica and node; pod names are added by `rne_controller` |
+| `GuardBlocked` | Any other wait | This evictee's own refusal when evaluated: removal/demotion guard, other copies not UpToDate/operational, pending demotion, type mismatch or P1 refusal. Otherwise the volume's convergence message: deficit, rollout, layout growth or unrelated transition |
+
+A replacement verdict is current only when `ObservedGeneration == Generation`; absent, stale
+and deleting replacements do not provide scheduling blockers. A different evictee's replacement
+cannot supply the reason. Local attachment is reported only after the preceding type and peer
+readiness checks have passed. `computeEvictionBlockersReport` completes the inventory from the
+refusals collected along the decision path, then truncates each message to 1024 UTF-8 bytes
+with `v1alpha1.TruncateEvictionMessage` without splitting a rune.
+
+A retained marker (`isEvictionMoveRetained`) outside `computeActualEvictees`, such as a
+deleting replica or an Access replica still holding backing storage, gets `GuardBlocked`
+with the volume's message when the final verdict is `EvictionBlocked`. Its replacement's
+scheduler condition does not override this reason; an actual evacuation handoff does.
+These entries extend diagnostics only;
+the convergence action candidates remain exactly `computeActualEvictees`.
+
+The storage-class aggregate groups `EvictionInProgress` with `ConflictResolutionInProgress` and
+`EvictionBlocked` with `ConflictResolutionBlocked`; its progress bucket is called `resolving`.
 
 Replacement reporting uses non-member names in the RV evacuation status list and lasts until both
 D/TB membership and the intended UpToDate voter count are restored. The old RVR may already be
@@ -1058,7 +1317,7 @@ the `MembershipLayoutConverged` report describing that very action (`controller-
 `Continue*` vs `Done*` with requeue). Preconditions: configuration acknowledged, formation complete
 (guaranteed by the caller), RV not deleting, and no active layout-changing transition.
 
-Five whitelisted patterns: **repeating the action must end in the intended layout**.
+Five ordinary patterns and the eviction step: **repeating the action must end in the intended layout**.
 The existing in-place promotion/recovery rules run before these patterns:
 
 - **P1 retype (r3→r2 migration)** — `actualD > intendedD && actualTB < intendedTB`: convert one
@@ -1084,9 +1343,12 @@ The existing in-place promotion/recovery rules run before these patterns:
     non-convergible layout (e.g. two zones holding 2D and 1D — losing the 2D zone breaks quorum
     whichever replica is retyped) would pick a candidate whose dispatch stays blocked forever.
 
-  Among the remaining candidates it picks the lexicographically last RVR name. No admissible
-  candidate → `CannotConverge`, with a reason distinguishing "violates zone placement" (gain side)
-  from "losing a zone would lose quorum" (lose side).
+  While D evictees remain, only they are candidates; otherwise all Diskful replicas are considered.
+  Among admissible candidates it picks the lexicographically last RVR name. No admissible D evictee
+  → `Converging` / `EvictionBlocked`, naming the evictees and the refusal reason without selecting
+  another copy. Without D evictees, no admissible candidate → `CannotConverge`. Refusal classification
+  considers only the allowed candidates and distinguishes attachment, a pending retype, zone
+  placement (gain side), and losing zone quorum (lose side).
 - **P2 tie-breaker deficit** — `actualD == intendedD && actualTB < intendedTB`: create the missing tie-breaker
   (`newRVR(..., TieBreaker, "")` → `SetControllerRef` → `createRVR` → `insertRVRSorted`; the name is
   deterministic, so a stale-cache retry converges via `AlreadyExists`).
@@ -1100,7 +1362,8 @@ The existing in-place promotion/recovery rules run before these patterns:
   means the scheduler has simply not (re-)evaluated the replica yet → `Converging`. Once it becomes
   `Scheduled=True` the report goes back to `Converging`.
 - **In-place R2 → R3 promotion** — with target `FTT=1, GMDR=1` and actual `2D+TB`,
-  reserve the existing TB by patching its RVR `spec.type` to `Diskful`. It keeps its RVR UID,
+  reserve the existing TB by patching its RVR `spec.type` to `Diskful`, unless it is an evictee
+  (see [Layout changes during eviction](#layout-changes-during-eviction)). It keeps its RVR UID,
   DRBD Node ID and node; no fourth replica or node is required. Selection waits for both existing
   disks to be UpToDate and for current configured/connected reports. TransZonal promotion requires
   three distinct zones. The scheduler assigns an LVG on the TB's own node using normal capacity
@@ -1170,7 +1433,13 @@ The existing in-place promotion/recovery rules run before these patterns:
   a queued slot is progress and `diskful replica creation pending` alone would read as a scheduler
   that cannot place the copy; anything else yields the plain `Converging`.
 
-- **P4 tie-breaker surplus** — `actualD == intendedD && actualTB > intendedTB`: delete one
+- **Diskful eviction** — after pending departures and before equality/P4/P5, with real D/TB
+  deficits taking priority. Persist the marker in one pass, create its Diskful replacement in
+  the next, then remove only the evictee (or demote it to Access for an attached non-Local pod)
+  when all other copies are UpToDate and the matching guards pass. See
+  [Planned node eviction](#planned-node-eviction) for the marker lifecycle and waits.
+
+- **P4 tie-breaker surplus (without evictees)** — `actualD == intendedD && actualTB > intendedTB`: delete one
   tie-breaker replica (`deleteRVR`). The deletion is the whole action: the RV controller finalizer
   holds the object, `rvr_controller` turns the deletion timestamp into a `Leave` request, the
   datamesh runs the `tiebreaker/v1` removal plan under its own guards, the finalizer comes off once
@@ -1206,7 +1475,7 @@ The existing in-place promotion/recovery rules run before these patterns:
   P4 is not reached at all — which is also what keeps convergence from removing a SECOND tie-breaker
   while the first is on its way out, and from creating a replacement for one it removed itself.
 
-- **P5 diskful surplus** — `actualD > intendedD && actualTB >= intendedTB`: delete one surplus
+- **P5 diskful surplus (without evictees)** — `actualD > intendedD && actualTB >= intendedTB`: delete one surplus
   Diskful RVR through `deleteRVR`, with its UID precondition and finalizers intact. The replica
   controller publishes `Leave`; the existing `remove-diskful*/v1` plan lowers q/qmr as needed,
   detaches the disk, and removes the member. A vanished candidate or UID conflict requeues.
@@ -1220,7 +1489,7 @@ The existing in-place promotion/recovery rules run before these patterns:
   must exceed `IntendedDiskfulCount`. Zone FTT models a removal (`evaluateZoneFTT(..., false)`),
   so the subject supplies no future TB. No candidate means `False/CannotConverge` with the refusal.
 
-  Among admissible candidates, a **non-UpToDate copy comes first**, then the lexicographically
+  Without evictees, among admissible candidates a **non-UpToDate copy comes first**, then the lexicographically
   last name. A deleting counted member, including a manually deleted one, is already the chosen
   departure regardless of ranking changes: `False/Converging` names it and includes the datamesh's
   own request message. Its D count remains until the member loses voter status/leaves; active
@@ -1233,7 +1502,8 @@ The existing in-place promotion/recovery rules run before these patterns:
 
 Ordering / whitelist notes: convergence runs **after** `ProcessTransitions`. The five patterns
 are mutually exclusive: D deficit → P3; equal D counts split by TB deficit/surplus → P2/P4;
-D surplus with missing TB → P1, otherwise → P5. Thus case order carries no meaning.
+D surplus with missing TB → P1, otherwise → P5. Thus case order carries no meaning within
+the ordinary patterns. The earlier eviction step owns P4/P5 cases whenever evictees exist.
 
 **Limitations.** Shrinking to one copy (`FTT=0/GMDR=0`) requires `topology: Ignored`; the API is
 unchanged. TransZonal `3D→2D` requires a zone configuration change and is outside this task's scope;
@@ -1242,7 +1512,7 @@ return and acknowledge the removal, or for an operator's explicit `ForceLeave` w
 unreachable and detached. Convergence does not force-remove finalizers. An extra diskful copy
 added by hand is now trimmed automatically, so **“add a copy, then delete the old one” is no longer
 an ordinary replacement recipe**: P5 may choose the new, not-yet-UpToDate copy. A coordinated
-replacement workflow must reserve its intent; normal convergence has no such reservation.
+replacement workflow must reserve its intent; planned eviction does this with `status.evictionMoves`.
 
 #### Diskful deletion after a configuration reversal
 
@@ -1280,7 +1550,8 @@ not a member" — leaks here. An add-diskful plan that has to raise quorum enter
 count it. Read as idle, convergence adds a second copy: the copy count overshoots the intended one,
 a full resync is spent for nothing, and P5 must remove the excess copy. The
 invariant that must hold is that counted copies plus copies in flight never exceed the intended copy
-count through convergence's own doing.
+count through ordinary healing; eviction deliberately allows `intendedD + numberOfEvictees`
+counted and pending copies while replacing them.
 
 **The gate is "at least one in flight", not "one per missing copy".** For a tie-breaker the deficit
 is structurally at most one, so P2's two possible formulas are indistinguishable; a diskful deficit
@@ -1291,10 +1562,12 @@ waits anyway — and something to lose: the second replica occupies a node (any 
 counts as occupying it), takes a volume-group reservation and gets a logical volume, so capacity is
 allocated up front and idles. Do not "unify" the two counters.
 
-The creation-in-flight term in step 6 keeps pending work visible after a configuration reversal.
+The creation-in-flight term in step 7 keeps pending work visible after a configuration reversal.
 The counts can match while an unplaceable RVR still exists. If it eventually joins, P5 trims the
 surplus, but the resync and storage reservation were unnecessary. Until then the scheduler's
 verdict or progress remains visible; convergence does not delete an unjoined pending creation.
+The one exception is an annotated replacement of a cancelled eviction, which
+`reconcileDeleteCancelledEvictionReplacements` deletes outside convergence.
 
 #### Configuration flip-flop (known limitation)
 
@@ -1671,11 +1944,12 @@ Key concepts:
 
 | Resource | Events | Handler |
 |----------|--------|---------|
-| ReplicatedVolume | Generation, DeletionTimestamp, ReplicatedStorageClass label, Finalizers changes | For() (primary) |
+| ReplicatedVolume | Generation, DeletionTimestamp, ReplicatedStorageClass label, Finalizers, EvictionMoves changes | For() (primary) |
 | ReplicatedStorageClass | ConfigurationGeneration or effective conflict resolution strategy type changes (`Manual` / `RollingRepair`) | mapRSCToRVs (index lookup) |
 | ReplicatedVolumeAttachment | DeletionTimestamp, Finalizers, Attached condition status changes | mapRVAToRV |
 | ReplicatedVolumeReplica | Conditions (Scheduled, DRBDConfigured, SatisfyEligibleNodes, Ready, Attached), DatameshRequest, DatameshRevision, DatameshRevisionObservedByAgent, Addresses, Quorum, Attachment, BackingVolume, Peers (incl. BackingVolumeState, ConnectionEstablishedOn), DeletionTimestamp, Finalizers changes | mapRVRToRV |
 | ReplicatedStoragePool | EligibleNodesRevision changes; Create. Deletion deliberately ignored | mapRSPToRVs (index lookup) |
+| ReplicatedNodeEviction | Create, Delete and DeletionTimestamp changes; status updates ignored | mapRNEToRVs (eviction-move node index; RVR node index for live requests) |
 | DRBDResourceOperation | Create/Delete of *-formation ops, Phase changes, Generation changes | Owns() |
 
 The pool watch is what keeps the placement conditions level-triggered. The node/LVG/thin-pool axis
@@ -1692,6 +1966,19 @@ same index. On a large pool this is a burst worth watching on the reconcile-late
 rollout. Deletion is not watched at all: a deleted pool has no eligible nodes to recompute from,
 and `getRSP` treats a missing pool as an error, so each woken volume would only log a failure and
 back off; a pool that comes back arrives as a Create.
+
+The RNE watch lists RVs through the cached `IndexFieldRVByEvictionMoveNodeName` index.
+Normally creation reaches RV through `rsp_controller`: it publishes `Evicting` through
+`eligibleNodesRevision`. A request deleted before its finalizer was installed can, however,
+be recreated while that flag is still true. There is then no new pool revision. For live
+request events, the map also lists RVRs through `IndexFieldRVRByNodeName` and wakes their parent
+volumes, deduplicating requests. This includes members on the node; extra non-member replicas
+are harmless because reconciliation selects actual evictees. Deleting requests use only the
+marker index. The standard update handler maps both old and new objects, so the old live
+object also performs the replica lookup when deletion begins.
+RV's own `evictionMoves` predicate also wakes late marker writes: the RNE deletion event may
+already have been processed before the cache observes the new marker. Equal markers and
+unrelated status updates do not enqueue RV.
 
 There is no direct Node watch for evacuation. Exclusion after the grace period or Node deletion
 changes the pool's `EligibleNodesRevision` and wakes its volumes. For members on nodes already
@@ -2378,23 +2665,25 @@ All guards passed: create the Access RVR via `newRVR(..., Access, nodeName)` (se
 
 | # | Guard | Outcome |
 |---|-------|---------|
-| 1 | Not Access type | Skip |
+| 1 | Spec is not Access, or an existing datamesh member is not Access | Skip (including a requested demotion that has not started) |
 | 2 | Already deleting (DeletionTimestamp set) | Skip |
 | 3 | Attached (datamesh member with attached=true) | Skip (hard invariant) |
-| 4 | Active Detach or AddReplica transition for this replica | Skip (avoid churn) |
+| 4 | Active Detach, AddReplica or ChangeReplicaType transition for this replica | Skip (avoid churn) |
 | 5 | Another datamesh member on same node | **Delete** (redundant, even if RVA exists) |
 | 6 | No active (non-deleting) RVA on node | **Delete** (unused) |
 
 Deletion via `deleteRVR` (sets DeletionTimestamp). The existing pipeline handles the rest:
 - If datamesh member: rvr_controller forms leave request, the datamesh engine's membership dispatcher creates RemoveReplica transition, `reconcileRVRFinalizers` removes finalizer after completion.
-- If not datamesh member: `reconcileRVRFinalizers` removes finalizer directly.
+- If not datamesh member: `reconcileRVRFinalizers` removes finalizer directly. When the RVR was
+  deleted earlier in the same pass, its cached resourceVersion is stale and the patch conflicts;
+  the release is skipped, so the pass still persists the RV status, and the deletion event requeues it.
 
 **Data Flow:**
 
 | Input | Description |
 |-------|-------------|
-| `rv.Status.Datamesh.Members` | Attached check, redundancy check (other member on same node) |
-| `rv.Status.DatameshTransitions` | Active Detach/AddReplica check |
+| `rv.Status.Datamesh.Members` | Access type, attached check, redundancy check (other member on same node) |
+| `rv.Status.DatameshTransitions` | Active Detach/AddReplica/ChangeReplicaType check |
 | `rvrs` | Access RVRs to evaluate |
 | `rvas` | Active RVAs determine which nodes still need Access replicas |
 

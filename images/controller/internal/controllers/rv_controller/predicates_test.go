@@ -1244,3 +1244,37 @@ var _ = Describe("rspPredicates DeleteFunc", func() {
 		}
 	})
 })
+
+var _ = Describe("rnePredicates", func() {
+	It("wakes creation, cancellation and deletion, but ignores request status and metadata updates", func() {
+		pred := predicate.And(rnePredicates()...)
+		live := &v1alpha1.ReplicatedNodeEviction{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}}
+		deleting := live.DeepCopy()
+		deleting.DeletionTimestamp = new(metav1.Now())
+		Expect(pred.Create(event.CreateEvent{Object: live})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: live})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: deleting})).To(BeTrue())
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: live, ObjectNew: deleting})).To(BeTrue())
+		changed := live.DeepCopy()
+		changed.Status.Reason = "HandedOffToEvacuation"
+		obju.AddFinalizer(changed, v1alpha1.RNEControllerFinalizer)
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: live, ObjectNew: changed})).To(BeFalse())
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: deleting, ObjectNew: deleting.DeepCopy()})).To(BeFalse())
+		Expect(pred.Generic(event.GenericEvent{Object: live})).To(BeFalse())
+	})
+})
+
+var _ = Describe("rvPredicates eviction marker updates", func() {
+	It("wakes a late marker write even after the RNE deletion event", func() {
+		pred := predicate.And(rvPredicates()...)
+		oldRV := &v1alpha1.ReplicatedVolume{ObjectMeta: metav1.ObjectMeta{Name: "rv-1"}}
+		marked := oldRV.DeepCopy()
+		marked.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "rv-1-0", NodeName: "node-0"}}
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldRV, ObjectNew: marked})).To(BeTrue())
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: marked, ObjectNew: oldRV})).To(BeTrue())
+		bound := marked.DeepCopy()
+		bound.Status.EvictionMoves[0].ReplacementName = "rv-1-1"
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: marked, ObjectNew: bound})).To(BeTrue())
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: bound, ObjectNew: bound.DeepCopy()})).To(BeFalse())
+	})
+})

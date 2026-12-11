@@ -20,6 +20,8 @@ limitations under the License.
 // Everything here is pure: no Kubernetes client, no DeepCopy, no time, no randomness.
 // The package holds no state between calls — occupancy is derived from the observed
 // state of replicas, and queue order from a total sort.
+// Claims prioritize stopped IO, configured-copy deficits, then planned eviction moves.
+// Eviction uses the same resync ends as healing; there is no separate eviction concurrency limit.
 package syncbudget
 
 import (
@@ -29,6 +31,7 @@ import (
 // Class is the priority of a volume's claim on a resync slot.
 //
 // The ladder is the declaration order below: a smaller Class outranks a larger one.
+// A configured-copy deficit outranks eviction even when both occur on the same volume.
 type Class uint8
 
 const (
@@ -37,6 +40,9 @@ const (
 	// ClassDeficit is a volume holding fewer UpToDate copies than it is owed. A lost copy and a
 	// freshly widened configuration are one state here: by the numbers they are identical.
 	ClassDeficit
+	// ClassEviction is a volume whose configured copies are UpToDate but which still needs
+	// data copied to replacements for evictees that remain datamesh members.
+	ClassEviction
 	// ClassNone is a volume that needs no resync slot. It is not the lowest priority:
 	// a ClassNone volume never enters the queue at all.
 	ClassNone
@@ -50,6 +56,8 @@ func (c Class) String() string {
 		return "IOBlocked"
 	case ClassDeficit:
 		return "Deficit"
+	case ClassEviction:
+		return "Eviction"
 	case ClassNone:
 		return "None"
 	default:
@@ -59,10 +67,11 @@ func (c Class) String() string {
 
 // ComputeActualSyncClass reports the priority of rv's claim on a resync slot.
 //
-// It reads only rv: the count it is owed comes from status.configuration and the count
-// it holds from status.effectiveLayout, so no replica list is needed.
+// It reads only rv: the configured count comes from status.configuration, held copies from
+// status.effectiveLayout, and pending eviction copies from status.evictionMoves whose evictees
+// are Diskful or LiminalDiskful members in status.datamesh. No replica list is needed.
 func ComputeActualSyncClass(rv *v1alpha1.ReplicatedVolume) Class {
-	short, ok := computeActualCopiesShort(rv)
+	deficit, short, ok := computeActualCopiesShort(rv)
 	if !ok {
 		return ClassNone
 	}
@@ -73,32 +82,57 @@ func ComputeActualSyncClass(rv *v1alpha1.ReplicatedVolume) Class {
 		return ClassIOBlocked
 	}
 
-	// 2. A volume short of copies is in deficit, however it got there.
-	if short > 0 {
+	// 2. A volume short of configured copies is in deficit, even during an eviction.
+	if deficit > 0 {
 		return ClassDeficit
+	}
+
+	// 3. Each D/D∅ evictee needs an additional UpToDate copy before it leaves.
+	if short > 0 {
+		return ClassEviction
 	}
 
 	return ClassNone
 }
 
-// computeActualCopiesShort reports how many UpToDate copies rv is short of, and false when the
-// question cannot be asked at all because rv has no resolved configuration and therefore no D.
+// computeActualCopiesShort reports the configured-copy deficit (owed - upToDateVoters) and the
+// total shortfall (owed + moves - upToDateVoters). moves counts eviction markers whose evictees
+// are still Diskful or LiminalDiskful members, even before a replacement is created.
+// TB moves need no data resync and add no demand. Markers retained after an
+// evictee leaves add nothing. Without a resolved configuration there is no owed count, so ok is false.
 //
 // Both the class ladder and the per-sender charge read it, and they must agree exactly: a volume
 // the class calls short but the charge calls satisfied would queue forever without asking for
 // anything.
 //
 // The held count is upToDateVoters and not the member count, because members are joined before
-// data is copied into them. The result may be negative.
-func computeActualCopiesShort(rv *v1alpha1.ReplicatedVolume) (int, bool) {
+// data is copied into them. Both counts may be negative; only the total shortfall charges senders,
+// while the configured-copy deficit distinguishes Deficit from Eviction in the class ladder.
+func computeActualCopiesShort(rv *v1alpha1.ReplicatedVolume) (deficit, short int, ok bool) {
 	cfg := rv.Status.Configuration
 	if cfg == nil {
 		// No resolved configuration means no D, so there is no count to fall short of.
-		return 0, false
+		return 0, 0, false
 	}
 
 	// Through IntendedDiskfulCount, the single source of the FTT+GMDR+1 formula.
 	owed := v1alpha1.IntendedDiskfulCount(cfg.FailuresToTolerate, cfg.GuaranteedMinimumDataRedundancy)
 
-	return owed - int(rv.Status.EffectiveLayout.UpToDateVoters), true
+	deficit = owed - int(rv.Status.EffectiveLayout.UpToDateVoters)
+	short = deficit + ComputeActualPendingEvictionCopies(rv)
+	return deficit, short, true
+}
+
+// ComputeActualPendingEvictionCopies counts the extra data copies owed by marked moves
+// whose evictees are still Diskful or LiminalDiskful datamesh members. TB moves and
+// markers retained after an evictee leaves the voting layout add no resync demand.
+// Both the limiter and rv_controller's progress report use this count.
+func ComputeActualPendingEvictionCopies(rv *v1alpha1.ReplicatedVolume) int {
+	pending := 0
+	for _, move := range rv.Status.EvictionMoves {
+		if member := rv.Status.Datamesh.FindMemberByName(move.ReplicaName); member != nil && member.Type.IsVoter() {
+			pending++
+		}
+	}
+	return pending
 }

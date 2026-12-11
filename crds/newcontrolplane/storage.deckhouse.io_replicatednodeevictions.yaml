@@ -1,0 +1,292 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    module: sds-replicated-volume
+  name: replicatednodeevictions.storage.deckhouse.io
+spec:
+  group: storage.deckhouse.io
+  names:
+    kind: ReplicatedNodeEviction
+    listKind: ReplicatedNodeEvictionList
+    plural: replicatednodeevictions
+    shortNames:
+    - rne
+    singular: replicatednodeeviction
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.nodeName
+      name: Node
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.replicas.remaining
+      name: Remaining
+      type: integer
+    - jsonPath: .status.replicas.blocked
+      name: Blocked
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ReplicatedNodeEviction is a request to take a live node out of service for good. While the
+          request exists, the node receives no new data or voting replicas, and every data or voting
+          replica on it (Diskful, ShadowDiskful, TieBreaker) is replaced by a replica on another node;
+          the old replica leaves only after its replacement is UpToDate. Access replicas of pods running
+          on the node are not moved.
+
+          The object is named after the node, so a node has at most one request. Deleting the request
+          before it completes cancels the eviction; a completed request stays until it is deleted.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Specifies the node to evict.
+            properties:
+              nodeName:
+                description: |-
+                  Name of the node to evict. It must be equal to the name of the object.
+
+                  > Important: this field is immutable and cannot be changed after the resource is created.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: nodeName is immutable
+                  rule: self == oldSelf
+            required:
+            - nodeName
+            type: object
+            x-kubernetes-map-type: atomic
+          status:
+            description: Reports the progress of the eviction.
+            properties:
+              blockedVolumes:
+                description: |-
+                  Volumes whose replica on the node cannot move right now, with the reason. The list holds at
+                  most 10 entries; replicas.blocked counts all of them. HandedOffToEvacuation entries
+                  remain here and in replicas.blocked, but do not make the Blocked condition True.
+                items:
+                  description: A volume whose replica on the evicted node cannot move
+                    right now.
+                  properties:
+                    message:
+                      description: 'Human-readable details: what blocks the replica
+                        and what to do about it.'
+                      maxLength: 1024
+                      type: string
+                    reason:
+                      description: |-
+                        Why the replica cannot move. Might be:
+                        - NoEligibleNode (no node can take the replacement; the message carries the scheduler summary);
+                        - WaitingForResyncSlot (the replacement waits for a free resync slot);
+                        - WaitingForPodToLeave (the volume uses volumeAccess=Local and a pod still runs on the node);
+                        - UnderMaintenance (the volume is paused with spec.maintenance);
+                        - GuardBlocked (the volume does not allow the membership change yet);
+                        - HandedOffToEvacuation (the node is unavailable, and evacuation takes the volume over).
+                      enum:
+                      - NoEligibleNode
+                      - WaitingForResyncSlot
+                      - WaitingForPodToLeave
+                      - UnderMaintenance
+                      - GuardBlocked
+                      - HandedOffToEvacuation
+                      type: string
+                    replica:
+                      description: Name of the ReplicatedVolumeReplica on the evicted
+                        node.
+                      maxLength: 123
+                      pattern: ^.+-([0-9]|[12][0-9]|3[01])$
+                      type: string
+                    volume:
+                      description: Name of the ReplicatedVolume.
+                      maxLength: 120
+                      minLength: 1
+                      pattern: ^[0-9A-Za-z.+_-]*$
+                      type: string
+                  required:
+                  - reason
+                  - replica
+                  - volume
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: volume must be unique
+                  rule: self.all(x, self.exists_one(y, x.volume == y.volume))
+              completedAt:
+                description: Time the eviction completed.
+                format: date-time
+                type: string
+              conditions:
+                description: Conditions reflecting the state of the eviction.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              phase:
+                description: |-
+                  Phase of the eviction. Might be:
+                  - Pending (the request has not been processed yet);
+                  - InProgress (data or voting replicas are still on the node);
+                  - Completed (no data or voting replica of any volume is left on the node: their
+                    ReplicatedVolumeReplicas are deleted and their backing volumes and DRBD resources are
+                    torn down; Access replicas of running pods do not count).
+                enum:
+                - Pending
+                - InProgress
+                - Completed
+                type: string
+              reason:
+                description: |-
+                  Reason qualifies the phase. Might be:
+                  - HandedOffToEvacuation (the node is gone or unavailable, and the volumes left on it are
+                    handed off to evacuation).
+                enum:
+                - HandedOffToEvacuation
+                type: string
+              replicas:
+                description: Counters of the data and voting replicas on the node.
+                properties:
+                  blocked:
+                    description: Number of replicas on the node that cannot move right
+                      now; see blockedVolumes.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  inProgress:
+                    description: Number of replicas on the node whose replacement
+                      is being created or synchronized.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  initial:
+                    description: Number of data and voting replicas on the node when
+                      the eviction started.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  remaining:
+                    description: Number of data and voting replicas still on the node.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - blocked
+                - inProgress
+                - initial
+                - remaining
+                type: object
+                x-kubernetes-map-type: atomic
+              startedAt:
+                description: Time the eviction started.
+                format: date-time
+                type: string
+              volumes:
+                description: Counters of the volumes that still have a data or voting
+                  replica on the node.
+                properties:
+                  remaining:
+                    description: Number of volumes that still have a data or voting
+                      replica on the node.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - remaining
+                type: object
+                x-kubernetes-map-type: atomic
+            type: object
+        required:
+        - metadata
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be equal to spec.nodeName
+          rule: self.metadata.name == self.spec.nodeName
+    selectableFields:
+    - jsonPath: .spec.nodeName
+    - jsonPath: .status.phase
+    served: true
+    storage: true
+    subresources:
+      status: {}

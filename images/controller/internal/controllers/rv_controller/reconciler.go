@@ -40,6 +40,7 @@ import (
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/idset"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/indexes"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/nodegrace"
+	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/syncbudget"
 	"github.com/deckhouse/sds-replicated-volume/lib/go/common/reconciliation/flow"
 )
 
@@ -195,6 +196,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// one still forming.
 	var rsp *rspView
 	var evacuation evacuationView
+	var liveEvictionNodes map[string]struct{}
 	// Transitions the datamesh engine completed during this pass, for the datamesh metrics.
 	var completedTransitions []v1alpha1.ReplicatedVolumeDatameshTransition
 	if rv.Status.Configuration != nil {
@@ -202,6 +204,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		rsp, err = r.getRSP(rf.Ctx(), rv.Status.Configuration.ReplicatedStoragePoolName, rvrs, rvas)
 		if err != nil {
 			return rf.Failf(err, "getting RSP").ToCtrl()
+		}
+		liveEvictionNodes, err = r.getLiveEvictionNodeNames(rf.Ctx())
+		if err != nil {
+			return rf.Failf(err, "listing ReplicatedNodeEvictions").ToCtrl()
 		}
 		outcome = outcome.Merge(r.reconcileEvacuationView(rf.Ctx(), rv, rvrs, rsc, rsp, &evacuation))
 		if outcome.ShouldReturn() {
@@ -215,8 +221,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				return outcome.ToCtrl()
 			}
 			outcome = flow.MergeReconciles(outcome,
-				r.reconcileNormalOperation(rf.Ctx(), rv, &rvrs, rvas, rsp, &evacuation, &completedTransitions),
-				r.reconcileLayoutStatus(rf.Ctx(), rv, rvrs, rvas),
+				r.reconcileNormalOperation(rf.Ctx(), rv, &rvrs, rvas, rsp, &evacuation, &completedTransitions, liveEvictionNodes),
+				r.reconcileLayoutStatus(rf.Ctx(), rv, rvrs, rvas, rsp, liveEvictionNodes),
 			)
 		}
 		if outcome.ShouldReturn() {
@@ -254,7 +260,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// normal operation, yet its scheduling progress is exactly what an operator watches then.
 	// The deletion branch does not write them at all — they freeze at their last value, like
 	// Resilient, AttachedReady and Configured.
-	outcome = outcome.Merge(r.reconcilePlacementConditions(rf.Ctx(), rv, rvrs, rsp, evacuation))
+	outcome = outcome.Merge(r.reconcilePlacementConditions(rf.Ctx(), rv, rvrs, rvas, rsp, evacuation, liveEvictionNodes))
 	if outcome.ShouldReturn() {
 		return outcome.ToCtrl()
 	}
@@ -403,8 +409,8 @@ func applyUnderMaintenanceCond(rv *v1alpha1.ReplicatedVolume) bool {
 // Reconcile: evacuation view
 //
 
-// reconcileEvacuationView snapshots Node readiness for current D/TB members outside
-// eligibleNodes and schedules a wake-up when their earliest grace period expires.
+// reconcileEvacuationView snapshots Node readiness for current D/TB candidates and
+// previously evacuated replicas awaiting RVR cleanup. Only candidates schedule grace wake-ups.
 //
 // Reconcile pattern: Target-state driven
 func (r *Reconciler) reconcileEvacuationView(
@@ -418,15 +424,18 @@ func (r *Reconciler) reconcileEvacuationView(
 	rf := flow.BeginReconcile(ctx, "evacuation-view")
 	defer rf.OnEnd(&outcome)
 
-	if !isEvacuationEnabled(rsc, rsp) {
-		*out = evacuationView{}
-		return rf.Continue()
-	}
-
+	enabled := isEvacuationEnabled(rsc, rsp)
 	names := make(map[string]struct{})
-	for i := range rv.Status.Datamesh.Members {
-		if m := &rv.Status.Datamesh.Members[i]; isEvacuationCandidate(m, rvrs, rsp) {
-			names[m.NodeName] = struct{}{}
+	if enabled {
+		for i := range rv.Status.Datamesh.Members {
+			if m := &rv.Status.Datamesh.Members[i]; isEvacuationCandidate(m, rvrs, rsp) {
+				names[m.NodeName] = struct{}{}
+			}
+		}
+	}
+	for _, name := range computeActualEvacuatedReplicaNames(rv) {
+		if rvr := findRVRByName(rvrs, name); rvr != nil {
+			names[rvr.Spec.NodeName] = struct{}{}
 		}
 	}
 	states := make(map[string]*nodegrace.ReadyState, len(names))
@@ -438,7 +447,14 @@ func (r *Reconciler) reconcileEvacuationView(
 		states[name] = state
 	}
 	now := time.Now()
-	*out = computeActualEvacuation(rv, rvrs, rsp, states, now)
+	if enabled {
+		*out = computeActualEvacuation(rv, rvrs, rsp, states, now)
+	} else {
+		*out = evacuationView{handoffMessages: make(map[string]string)}
+	}
+	if rsp != nil {
+		computeEvacuatedHandoffReport(rv, rvrs, rsp, states, now, out.handoffMessages)
+	}
 	if !out.graceExpiresAt.IsZero() {
 		return rf.ContinueAndRequeueAfter(max(time.Second, out.graceExpiresAt.Sub(now)))
 	}
@@ -447,6 +463,7 @@ func (r *Reconciler) reconcileEvacuationView(
 
 // computeActualEvacuation identifies current D/TB evacuees and the earliest grace
 // expiration among their not-yet-evacuable peers. A nil state means the Node is absent.
+// Each evacuee retains the reason for handoff from this same readiness check.
 // The caller must check isEvacuationEnabled first, which also guarantees a non-nil rsp.
 func computeActualEvacuation(
 	rv *v1alpha1.ReplicatedVolume,
@@ -455,12 +472,13 @@ func computeActualEvacuation(
 	states map[string]*nodegrace.ReadyState,
 	now time.Time,
 ) evacuationView {
-	actual := evacuationView{evacuees: make(datamesh.Evacuees)}
+	actual := evacuationView{evacuees: make(datamesh.Evacuees), handoffMessages: make(map[string]string)}
 	for i := range rv.Status.Datamesh.Members {
 		m := &rv.Status.Datamesh.Members[i]
 		if !isEvacuationCandidate(m, rvrs, rsp) {
 			continue
 		}
+		var message string
 		if state := states[m.NodeName]; state != nil {
 			_, beyondGrace, graceExpiresAt := nodegrace.IsReadyOrWithinGrace(*state, rsp.NotReadyGracePeriod, now)
 			if !graceExpiresAt.IsZero() && (actual.graceExpiresAt.IsZero() || graceExpiresAt.Before(actual.graceExpiresAt)) {
@@ -469,10 +487,46 @@ func computeActualEvacuation(
 			if !beyondGrace {
 				continue
 			}
+			message = fmt.Sprintf("handed off to evacuation: node %s has been NotReady longer than the %s grace period", m.NodeName, rsp.NotReadyGracePeriod)
+		} else {
+			message = fmt.Sprintf("handed off to evacuation: Node %s does not exist", m.NodeName)
 		}
 		actual.evacuees[m.Name] = struct{}{}
+		actual.handoffMessages[m.Name] = message
 	}
 	return actual
+}
+
+// computeEvacuatedHandoffReport adds cleanup diagnostics for replicas already outside
+// datamesh. Current evacuees keep the reason captured by computeActualEvacuation.
+// outMessages is the caller-owned output accumulator, never a snapshot of API state.
+func computeEvacuatedHandoffReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	rsp *rspView,
+	states map[string]*nodegrace.ReadyState,
+	now time.Time,
+	outMessages map[string]string,
+) {
+	for _, name := range computeActualEvacuatedReplicaNames(rv) {
+		if _, current := outMessages[name]; current {
+			continue
+		}
+		rvr := findRVRByName(rvrs, name)
+		if rvr == nil {
+			continue
+		}
+		message := fmt.Sprintf("replica %s was already removed from datamesh by evacuation from node %s; waiting for RVR cleanup", name, rvr.Spec.NodeName)
+		if state, observed := states[rvr.Spec.NodeName]; observed && state == nil {
+			message = fmt.Sprintf("handed off to evacuation: Node %s does not exist", rvr.Spec.NodeName)
+		} else if state != nil {
+			_, beyondGrace, _ := nodegrace.IsReadyOrWithinGrace(*state, rsp.NotReadyGracePeriod, now)
+			if beyondGrace {
+				message = fmt.Sprintf("handed off to evacuation: node %s has been NotReady longer than the %s grace period", rvr.Spec.NodeName, rsp.NotReadyGracePeriod)
+			}
+		}
+		outMessages[name] = message
+	}
 }
 
 // isEvacuationEnabled reports that the storage class selects RollingRepair and the pool is known.
@@ -500,7 +554,7 @@ func isEvacuationCandidate(
 // reconcileNormalOperation handles the steady-state lifecycle of a formed datamesh
 // (attach handling, scaling, etc.).
 // The transitions the datamesh engine completed are stored in completedTransitions.
-// Status mutations, including evacuation markers, are persisted by the root reconcile.
+// Status mutations, including evacuation and eviction markers, are persisted by the root reconcile.
 // Newly removed evacuees with RVRs request a requeue for retirement after persistence.
 //
 // Reconcile pattern: In-place reconciliation
@@ -512,6 +566,7 @@ func (r *Reconciler) reconcileNormalOperation(
 	rsp *rspView,
 	evacuation *evacuationView,
 	completedTransitions *[]v1alpha1.ReplicatedVolumeDatameshTransition,
+	liveEvictionNodes map[string]struct{},
 ) (outcome flow.ReconcileOutcome) {
 	rf := flow.BeginReconcile(ctx, "normal-operation")
 	defer rf.OnEnd(&outcome)
@@ -545,6 +600,16 @@ func (r *Reconciler) reconcileNormalOperation(
 		outcome = outcome.ReportChanged()
 	}
 
+	targetEvictionMoves := computeTargetEvictionMoves(rv, *rvrs, liveEvictionNodes)
+	if !slices.Equal(rv.Status.EvictionMoves, targetEvictionMoves) {
+		rv.Status.EvictionMoves = targetEvictionMoves
+		outcome = outcome.ReportChanged()
+	}
+	outcome = outcome.Merge(r.reconcileDeleteCancelledEvictionReplacements(rf.Ctx(), rv, *rvrs, liveEvictionNodes))
+	if outcome.ShouldReturn() {
+		return outcome
+	}
+
 	// Record automatic removals in the same status patch as membership changes.
 	// Deletion still waits for a later pass to observe the persisted removal.
 	targetEvacuatedReplicas := computeTargetEvacuatedReplicaNames(rv, *rvrs, evacuation.evacuees, completed, transitionsAtStart)
@@ -572,7 +637,241 @@ func (r *Reconciler) reconcileNormalOperation(
 	// Converge the datamesh layout toward the intended layout (at most one whitelisted
 	// action per pass). Runs last so it sees any transition just created by ProcessTransitions
 	// and no-ops while a membership transition is in flight.
-	return outcome.Merge(r.reconcileLayoutConvergence(rf.Ctx(), rv, rvrs, rvas))
+	return outcome.Merge(r.reconcileLayoutConvergence(rf.Ctx(), rv, rvrs, rvas, rsp, liveEvictionNodes))
+}
+
+// reconcileDeleteCancelledEvictionReplacements deletes replacements whose eviction was
+// cancelled before they joined the datamesh: without space for them they would stay
+// unscheduled forever, and convergence never deletes an unjoined creation.
+// A joined replacement is left to P5, which prefers a copy that is not UpToDate.
+// deleteRVR marks the same objects in rvrs as deleting, so convergence in this pass
+// no longer counts them as creations in flight.
+//
+// Reconcile pattern: Target-state driven
+func (r *Reconciler) reconcileDeleteCancelledEvictionReplacements(
+	ctx context.Context,
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	liveEvictionNodes map[string]struct{},
+) (outcome flow.ReconcileOutcome) {
+	rf := flow.BeginReconcile(ctx, "delete-cancelled-eviction-replacements")
+	defer rf.OnEnd(&outcome)
+
+	for _, name := range computeTargetCancelledEvictionReplacementDeletions(rv, rvrs, liveEvictionNodes) {
+		rvr := findRVRByName(rvrs, name)
+		if err := r.deleteRVR(rf.Ctx(), rvr); err != nil {
+			if apierrors.IsConflict(err) {
+				// The name belongs to a newer replica than the cached one; leave it alone.
+				return rf.ContinueAndRequeue()
+			}
+			return rf.Failf(err, "deleting cancelled eviction replacement RVR %s", name)
+		}
+		rf.Log().Info("Deleted replacement of a cancelled eviction", "rvr", name)
+	}
+	return rf.Continue()
+}
+
+// computeTargetCancelledEvictionReplacementDeletions selects non-deleting RVRs annotated as a
+// replacement for a node without a live RNE that are neither datamesh members nor leaving the
+// datamesh. AddReplica creates the member in its first step, so a non-member has no join in
+// progress. A replacement adopted by a retained move of another node is kept.
+// rv.Status.EvictionMoves must already hold the retained moves of this pass.
+func computeTargetCancelledEvictionReplacementDeletions(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	liveEvictionNodes map[string]struct{},
+) []string {
+	var targetNames []string
+	for _, rvr := range rvrs {
+		nodeName, ok := rvr.Annotations[v1alpha1.EvictionReplacementNodeAnnotationKey]
+		if !ok || rvr.DeletionTimestamp != nil {
+			continue
+		}
+		if _, live := liveEvictionNodes[nodeName]; live {
+			continue
+		}
+		if isRVRMemberOrLeavingDatamesh(rv, rvr.Name) || isEvictionReplacement(rv, rvr.Name) {
+			continue
+		}
+		targetNames = append(targetNames, rvr.Name)
+	}
+	return targetNames
+}
+
+// computeActualEvictees returns D/D∅ and TB members with a non-deleting RVR whose node
+// has a live RNE, plus either an Evicting flag or a persisted move. RSC strategy is irrelevant;
+// with no RSP only markers apply. The result owns its storage and is sorted by name.
+func computeActualEvictees(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	rsp *rspView,
+	liveEvictionNodes map[string]struct{},
+) []v1alpha1.ReplicatedVolumeEvictionMove {
+	var actual []v1alpha1.ReplicatedVolumeEvictionMove
+	for _, member := range rv.Status.Datamesh.Members {
+		if _, live := liveEvictionNodes[member.NodeName]; !live {
+			continue
+		}
+		rvr := findRVRByName(rvrs, member.Name)
+		if evictionReplicaTypeOf(member.Type) == "" || rvr == nil || rvr.DeletionTimestamp != nil {
+			continue
+		}
+		move := v1alpha1.ReplicatedVolumeEvictionMove{ReplicaName: member.Name, NodeName: member.NodeName}
+		persisted := findEvictionMove(rv, member.Name)
+		if persisted != nil {
+			move.ReplacementName = persisted.ReplacementName
+		}
+		evicting := false
+		if rsp != nil {
+			if node := rsp.FindEligibleNode(member.NodeName); node != nil {
+				evicting = node.Evicting
+			}
+		}
+		if persisted != nil || evicting {
+			actual = append(actual, move)
+		}
+	}
+	slices.SortFunc(actual, compareEvictionMoves)
+	return actual
+}
+
+// computeTargetEvictionMoves clears cancelled and completed moves according to isEvictionMoveRetained
+// and adopts unclaimed creations of the evictee's class after
+// a create succeeded but its status patch did not. Existing replacements of the
+// matching spec type retain their binding, even while deleting. All inputs remain read-only.
+func computeTargetEvictionMoves(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	liveEvictionNodes map[string]struct{},
+) []v1alpha1.ReplicatedVolumeEvictionMove {
+	target := slices.DeleteFunc(slices.Clone(rv.Status.EvictionMoves), func(move v1alpha1.ReplicatedVolumeEvictionMove) bool {
+		return !isEvictionMoveRetained(rv, rvrs, move, liveEvictionNodes)
+	})
+	slices.SortFunc(target, compareEvictionMoves)
+	claimed := make(map[string]bool, len(target))
+	for _, move := range target {
+		// A departed evictee can still have a live RVR pending teardown. It is
+		// not a replacement, even though the layout no longer counts it.
+		claimed[move.ReplicaName] = true
+		claimed[move.ReplacementName] = true
+	}
+	pending := make(map[v1alpha1.ReplicaType][]string)
+	for _, rvr := range rvrs {
+		if !claimed[rvr.Name] && (isDiskfulCreationInFlight(rv, rvr) || isTieBreakerCreationInFlight(rv, rvr)) {
+			pending[rvr.Spec.Type] = append(pending[rvr.Spec.Type], rvr.Name)
+		}
+	}
+	for names := range maps.Values(pending) {
+		slices.Sort(names)
+	}
+	for i := range target {
+		replicaType := computeActualEvictionReplicaType(rv, rvrs, target[i].ReplicaName)
+		if names := pending[replicaType]; len(names) > 0 && !isEvictionReplacementLive(rvrs, target[i], replicaType) {
+			target[i].ReplacementName = names[0]
+			pending[replicaType] = names[1:]
+		}
+	}
+	return target
+}
+
+// computeActualEvictionReplicaType resolves the move's class from membership,
+// falling back to the evictee's spec only after it has left the datamesh.
+func computeActualEvictionReplicaType(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evicteeName string,
+) v1alpha1.ReplicaType {
+	if member := rv.Status.Datamesh.FindMemberByName(evicteeName); member != nil {
+		return evictionReplicaTypeOf(member.Type)
+	}
+	if rvr := findRVRByName(rvrs, evicteeName); rvr != nil {
+		return rvr.Spec.Type
+	}
+	return ""
+}
+
+// evictionReplicaTypeOf is the single member-type → eviction class mapping: D/D∅ move as
+// Diskful, TB as TieBreaker; every other member type is never an evictee ("").
+func evictionReplicaTypeOf(t v1alpha1.DatameshMemberType) v1alpha1.ReplicaType {
+	switch {
+	case isDiskfulLayoutMemberType(t):
+		return v1alpha1.ReplicaTypeDiskful
+	case t == v1alpha1.DatameshMemberTypeTieBreaker:
+		return v1alpha1.ReplicaTypeTieBreaker
+	default:
+		return ""
+	}
+}
+
+// isEvictionReplacementLive keeps an existing binding only while the replacement
+// spec matches the evictee's class, including a deleting replacement RVR.
+func isEvictionReplacementLive(
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	move v1alpha1.ReplicatedVolumeEvictionMove,
+	replicaType v1alpha1.ReplicaType,
+) bool {
+	rvr := findRVRByName(rvrs, move.ReplacementName)
+	return rvr != nil && rvr.Spec.Type == replicaType
+}
+
+// formatEvictionMove names the evictee, node and replacement for convergence reports.
+func formatEvictionMove(move v1alpha1.ReplicatedVolumeEvictionMove) string {
+	return fmt.Sprintf("moving evictee %s off node %s to replacement %s", move.ReplicaName, move.NodeName, cmp.Or(move.ReplacementName, "(not created)"))
+}
+
+// compareEvictionMoves orders moves by evictee name, the persisted order of status.evictionMoves.
+func compareEvictionMoves(a, b v1alpha1.ReplicatedVolumeEvictionMove) int {
+	return cmp.Compare(a.ReplicaName, b.ReplicaName)
+}
+
+// findEvictionMove returns the persisted move of the named evictee, or nil.
+func findEvictionMove(rv *v1alpha1.ReplicatedVolume, evicteeName string) *v1alpha1.ReplicatedVolumeEvictionMove {
+	return findEvictionMoveIn(rv.Status.EvictionMoves, evicteeName)
+}
+
+// findEvictionMoveIn returns the move of the named evictee in moves, or nil.
+func findEvictionMoveIn(moves []v1alpha1.ReplicatedVolumeEvictionMove, evicteeName string) *v1alpha1.ReplicatedVolumeEvictionMove {
+	i := slices.IndexFunc(moves, func(move v1alpha1.ReplicatedVolumeEvictionMove) bool {
+		return move.ReplicaName == evicteeName
+	})
+	if i < 0 {
+		return nil
+	}
+	return &moves[i]
+}
+
+// areEvictionMoves reports whether every named replica is the evictee of a persisted move.
+func areEvictionMoves(rv *v1alpha1.ReplicatedVolume, names []string) bool {
+	return !slices.ContainsFunc(names, func(name string) bool { return findEvictionMove(rv, name) == nil })
+}
+
+// isEvictionReplacement reports whether the named replica is the replacement of a persisted move.
+func isEvictionReplacement(rv *v1alpha1.ReplicatedVolume, name string) bool {
+	return slices.ContainsFunc(rv.Status.EvictionMoves, func(move v1alpha1.ReplicatedVolumeEvictionMove) bool {
+		return move.ReplacementName == name
+	})
+}
+
+// isEvictionMoveRetained requires a live RNE for the marker node and an evictee
+// that is still a datamesh member or still has an RVR. A demoted evictee completes
+// when both member and RVR are Access and the RVR no longer reports a backing volume; its pod may keep Access.
+// A move without a live RNE is cancelled, even if RSP still reports Evicting.
+func isEvictionMoveRetained(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	move v1alpha1.ReplicatedVolumeEvictionMove,
+	liveEvictionNodes map[string]struct{},
+) bool {
+	if _, live := liveEvictionNodes[move.NodeName]; !live {
+		return false
+	}
+	member := rv.Status.Datamesh.FindMemberByName(move.ReplicaName)
+	rvr := findRVRByName(rvrs, move.ReplicaName)
+	if member != nil && member.Type == v1alpha1.DatameshMemberTypeAccess &&
+		rvr != nil && rvr.Spec.Type == v1alpha1.ReplicaTypeAccess && rvr.Status.BackingVolume == nil {
+		return false
+	}
+	return member != nil || rvr != nil
 }
 
 // computeActualEvacuatedReplicaNames reads valid names from controller-owned status.
@@ -815,22 +1114,29 @@ func computeTargetEvacuatedReplicaDeletions(
 //     (computeTargetTieBreakerReplacement) — strict create-first, the datamesh releases the old
 //     one only once the replacement is operational.
 //   - In-place R2→R3: prepare and promote the existing TB on its current node,
-//     preserving its identity and waiting for the third copy before raising qmr.
+//     preserving its identity and waiting for the third copy before raising qmr. TB evictees
+//     use add-first unless their promotion reservation has already committed storage or a request.
 //   - P3 heal: create a missing Diskful replica when a copy is gone from the membership. The replica is created
 //     with no node and no storage; the scheduler places it (under the resync limiter), the
 //     replica controller asks to join, the datamesh picks an add-diskful plan and the resync runs
 //     itself. Whatever removed the member — a graceful leave, a force-removal, a manual
 //     force-leave, the automatic cleanup of an orphan — is immaterial: the trigger is the missing
 //     member, not its cause.
-//   - P4 tie-breaker surplus (including completion of older add-first upsizes): delete one TieBreaker replica
+//   - Eviction: after pending departures and before the equality check, move D/D∅ evictees
+//     before TB evictees. Persist a marker, create its replacement on a later pass, then remove
+//     only the evictee once every other D/D∅ is UpToDate (D path) or every other TB is operational
+//     (TB path), and the datamesh guards permit it. Attached non-Local evictees instead become
+//     Access in the same RVR; Local keeps the diskful replica until the pod leaves. Real D/TB deficits precede this step.
+//     While evictees exist, P4/P5 never select a replacement or unrelated member.
+//   - P4 tie-breaker surplus without evictees (including completion of older add-first upsizes): delete one TieBreaker replica
 //     once the copies match the configuration and every one of them is UpToDate. Deleting the RVR
 //     is the whole action — the replica controller turns it into a Leave request and the datamesh
 //     removes the member under its own guards.
-//   - P5 diskful surplus: delete one unattached Diskful replica when the tie-breaker count
+//   - P5 diskful surplus without evictees: delete one unattached Diskful replica when the tie-breaker count
 //     is sufficient and the datamesh's removal guards permit it under the new configuration.
 //
 // Safety invariant: convergence removes only surplus members under the datamesh's guards,
-// through normal RVR deletion, and waits for a departure before choosing another removal.
+// through normal RVR deletion or retype to Access, and waits for a departure before choosing another removal.
 // Repeating each whitelisted action must end in the intended layout.
 // The decision is a pure compute helper (computeTargetLayoutAction), reused
 // by the MembershipLayoutConverged condition writer (reconcileLayoutStatus) so the condition and
@@ -855,6 +1161,8 @@ func (r *Reconciler) reconcileLayoutConvergence(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs *[]*v1alpha1.ReplicatedVolumeReplica,
 	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	rsp *rspView,
+	liveEvictionNodes map[string]struct{},
 ) (outcome flow.ReconcileOutcome) {
 	rf := flow.BeginReconcile(ctx, "layout-convergence")
 	defer rf.OnEnd(&outcome)
@@ -871,8 +1179,18 @@ func (r *Reconciler) reconcileLayoutConvergence(
 
 	// The report half of the decision belongs to reconcileLayoutStatus (single writer of the
 	// MembershipLayoutConverged condition); convergence acts on the target only.
-	targetAction, _ := computeTargetLayoutAction(rv, *rvrs, rvas)
+	targetAction, _, _ := computeTargetLayoutAction(rv, *rvrs, rvas, rsp, liveEvictionNodes)
 	switch targetAction.kind {
+	case layoutActionStartEvictionMove:
+		rv.Status.EvictionMoves = append(rv.Status.EvictionMoves, v1alpha1.ReplicatedVolumeEvictionMove{
+			ReplicaName: targetAction.evicteeName,
+			NodeName:    rv.Status.Datamesh.FindMemberByName(targetAction.evicteeName).NodeName,
+		})
+		slices.SortFunc(rv.Status.EvictionMoves, compareEvictionMoves)
+		// Creation waits for the next pass to observe this persisted marker: the
+		// scheduler must see the Eviction claim before it sees the replacement.
+		return rf.ContinueAndRequeue().ReportChanged()
+
 	case layoutActionRetypeToDiskful:
 		rvr := findRVRByName(*rvrs, targetAction.retypeRVRName)
 		if rvr == nil {
@@ -887,20 +1205,26 @@ func (r *Reconciler) reconcileLayoutConvergence(
 		}
 		return rf.ContinueAndRequeue()
 
-	case layoutActionRetypeToTieBreaker:
+	case layoutActionRetypeToTieBreaker, layoutActionRetypeToAccess:
 		rvr := findRVRByName(*rvrs, targetAction.retypeRVRName)
 		if rvr == nil {
 			// Candidate vanished (stale cache); recompute next pass.
 			return rf.Continue()
 		}
-		// Apply the target in the Reconcile method (not in the patch helper); take base
-		// immediately before the mutation and patch with the existing optimistic-lock merge.
-		base := rvr.DeepCopy()
-		applyRVRRetypeToTieBreaker(rvr)
-		if err := r.patchRVR(rf.Ctx(), rvr, base); err != nil {
-			return rf.Failf(err, "retyping Diskful RVR %s to TieBreaker", rvr.Name)
+		replicaType := v1alpha1.ReplicaTypeTieBreaker
+		errorFormat := "retyping Diskful RVR %s to TieBreaker"
+		logMessage := "Converging layout: retyped Diskful replica to TieBreaker"
+		if targetAction.kind == layoutActionRetypeToAccess {
+			replicaType = v1alpha1.ReplicaTypeAccess
+			errorFormat = "retyping evictee RVR %s to Access"
+			logMessage = "Converging layout: retyped attached evictee to Access"
 		}
-		rf.Log().Info("Converging layout: retyped Diskful replica to TieBreaker", "rvr", rvr.Name)
+		base := rvr.DeepCopy()
+		applyRVRRetype(rvr, replicaType)
+		if err := r.patchRVR(rf.Ctx(), rvr, base); err != nil {
+			return rf.Failf(err, errorFormat, rvr.Name)
+		}
+		rf.Log().Info(logMessage, "rvr", rvr.Name)
 		return rf.ContinueAndRequeue()
 
 	// Both creations are one policy applied to two replica types, so they share the arm: an RVR
@@ -911,18 +1235,25 @@ func (r *Reconciler) reconcileLayoutConvergence(
 	// controller-reconcile-helper-create.mdc — and the AlreadyExists interpretation below is
 	// policy.)
 	case layoutActionCreateTieBreaker, layoutActionCreateDiskful:
-		replicaType := v1alpha1.ReplicaTypeTieBreaker
+		class := tieBreakerEvictionClass
 		if targetAction.kind == layoutActionCreateDiskful {
-			replicaType = v1alpha1.ReplicaTypeDiskful
+			class = diskfulEvictionClass
 		}
 		// The name is chosen deterministically by newRVR, so a repeated Create
 		// after a stale-cache retry converges via AlreadyExists.
-		rvr, err := newRVR(rv, *rvrs, replicaType, "")
+		rvr, err := newRVR(rv, *rvrs, class.replicaType, "")
 		if err != nil {
-			return rf.Failf(err, "creating %s RVR", replicaType)
+			return rf.Failf(err, "creating %s RVR", class.replicaType)
+		}
+		// nil for layout growth: its evicteeName is empty.
+		move := findEvictionMove(rv, targetAction.evicteeName)
+		if move != nil {
+			// Outlives the marker, which the RNE finalizer may clear before this controller
+			// observes the cancellation.
+			obju.SetAnnotation(rvr, v1alpha1.EvictionReplacementNodeAnnotationKey, move.NodeName)
 		}
 		if _, err := obju.SetControllerRef(rvr, rv, r.scheme); err != nil {
-			return rf.Failf(err, "creating %s RVR", replicaType)
+			return rf.Failf(err, "creating %s RVR", class.replicaType)
 		}
 		if err := r.createRVR(rf.Ctx(), rvr); err != nil {
 			if apierrors.IsAlreadyExists(err) {
@@ -930,21 +1261,31 @@ func (r *Reconciler) reconcileLayoutConvergence(
 				// creating a replica by hand — already claimed the same deterministic name. Do
 				// not Get immediately (the cache may not yet contain it); requeue and let the
 				// next pass observe it.
-				rf.Log().Info("Converging layout: replica already exists, requeuing", "type", replicaType)
+				rf.Log().Info("Converging layout: replica already exists, requeuing", "type", class.replicaType)
 				return rf.ContinueAndRequeue()
 			}
-			return rf.Failf(err, "creating %s RVR", replicaType)
+			return rf.Failf(err, "creating %s RVR", class.replicaType)
 		}
 		*rvrs = insertRVRSorted(*rvrs, rvr)
-		rf.Log().Info("Converging layout: created replica", "type", replicaType, "rvr", rvr.Name)
+		if targetAction.evicteeName != "" {
+			if move != nil {
+				move.ReplacementName = rvr.Name
+			}
+			return rf.ContinueAndRequeue().ReportChanged()
+		}
+		rf.Log().Info("Converging layout: created replica", "type", class.replicaType, "rvr", rvr.Name)
 		return rf.ContinueAndRequeue()
 
 	// Deleting the RVR is the whole removal action: the RV
 	// controller finalizer holds the object, the replica controller turns the deletion timestamp
-	// into a Leave request, the datamesh runs the tiebreaker/v1 removal plan under its guards, and
-	// the DRBD resource is torn down after the member has left. deleteRVR stamps the local copy, so
-	// the replacement step (which counts leaving tie-breakers) sees the departure on this very pass.
-	case layoutActionRemoveTieBreaker:
+	// into a Leave request, the datamesh runs the class's removal plan under its guards, and
+	// the DRBD resource is torn down after the member has left. deleteRVR stamps the local copy,
+	// so subsequent decisions see the departure on this very pass.
+	case layoutActionRemoveTieBreaker, layoutActionRemoveDiskful:
+		class := tieBreakerEvictionClass
+		if targetAction.kind == layoutActionRemoveDiskful {
+			class = diskfulEvictionClass
+		}
 		rvr := findRVRByName(*rvrs, targetAction.removeRVRName)
 		if rvr == nil {
 			// Candidate vanished between the decision and the action (stale cache). A race, not a
@@ -957,30 +1298,13 @@ func (r *Reconciler) reconcileLayoutConvergence(
 				// The name now belongs to a newer replica than the one in the cache (deleteRVR
 				// guards by UID). The same stale-cache race as above, and the object that holds the
 				// name — possibly a copy — must not be touched.
-				rf.Log().Info("Converging layout: surplus tie-breaker was replaced under the same name, requeuing",
+				rf.Log().Info(class.removalConflictMessage,
 					"rvr", rvr.Name)
 				return rf.ContinueAndRequeue()
 			}
-			return rf.Failf(err, "deleting surplus TieBreaker RVR %s", rvr.Name)
+			return rf.Failf(err, "deleting surplus %s RVR %s", class.replicaType, rvr.Name)
 		}
-		rf.Log().Info("Converging layout: deleted surplus TieBreaker replica", "rvr", rvr.Name)
-		return rf.ContinueAndRequeue()
-
-	case layoutActionRemoveDiskful:
-		rvr := findRVRByName(*rvrs, targetAction.removeRVRName)
-		if rvr == nil {
-			// Candidate vanished from the snapshot; recompute instead of choosing another.
-			return rf.ContinueAndRequeue()
-		}
-		if err := r.deleteRVR(rf.Ctx(), rvr); err != nil {
-			if apierrors.IsConflict(err) {
-				rf.Log().Info("Converging layout: surplus diskful was replaced under the same name, requeuing",
-					"rvr", rvr.Name)
-				return rf.ContinueAndRequeue()
-			}
-			return rf.Failf(err, "deleting surplus Diskful RVR %s", rvr.Name)
-		}
-		rf.Log().Info("Converging layout: deleted surplus Diskful replica", "rvr", rvr.Name)
+		rf.Log().Info(class.removedMessage, "rvr", rvr.Name)
 		return rf.ContinueAndRequeue()
 
 	default: // layoutActionNone
@@ -1005,14 +1329,18 @@ const (
 	layoutActionRetypeToTieBreaker
 	// layoutActionCreateTieBreaker creates a missing TieBreaker replica (P2).
 	layoutActionCreateTieBreaker
-	// layoutActionCreateDiskful creates a missing Diskful replica (P3 heal).
+	// layoutActionCreateDiskful creates a missing Diskful replica (P3 heal or eviction replacement).
 	layoutActionCreateDiskful
 	// layoutActionRemoveTieBreaker deletes one surplus TieBreaker replica (P4).
 	layoutActionRemoveTieBreaker
-	// layoutActionRemoveDiskful deletes one surplus Diskful replica (P5).
+	// layoutActionRemoveDiskful deletes one surplus Diskful replica (P5 or a ready evictee).
 	layoutActionRemoveDiskful
 	// layoutActionRetypeToDiskful reserves the existing TB for in-place R2 -> R3.
 	layoutActionRetypeToDiskful
+	// layoutActionStartEvictionMove persists intent before creating its replacement.
+	layoutActionStartEvictionMove
+	// layoutActionRetypeToAccess demotes an attached evictee while preserving network I/O.
+	layoutActionRetypeToAccess
 )
 
 // targetLayoutAction is the pure decision of what (if anything) layout convergence should do this
@@ -1023,10 +1351,12 @@ const (
 // target artifact (see controller-reconcile-helper-compute.mdc, "Patch-domain separation").
 type targetLayoutAction struct {
 	kind layoutActionKind
+	// evicteeName identifies the move to start or bind to a new replacement RVR.
+	evicteeName string
 	// retypeRVRName identifies the replica whose spec type changes, including
 	// cancellation of an unstarted promotion reservation.
 	retypeRVRName string
-	// removeRVRName is the RVR chosen for a P4 or P5 removal.
+	// removeRVRName is the RVR chosen for a P4, P5 or evictee removal.
 	removeRVRName string
 }
 
@@ -1038,6 +1368,55 @@ type membershipLayoutConvergedReport struct {
 	status  metav1.ConditionStatus
 	reason  string
 	message string
+}
+
+// evictionReport is the final SatisfyEligibleNodes eviction verdict.
+type evictionReport struct {
+	reason   string
+	message  string
+	blockers []v1alpha1.ReplicatedVolumeEvictionBlocker
+}
+
+// evictionEvaluation accumulates typed refusals during target evaluation. These are
+// distinct from the final blockers, which also include scheduler and volume-level waits.
+type evictionEvaluation struct {
+	reason   string
+	refusals []v1alpha1.ReplicatedVolumeEvictionBlocker
+}
+
+// addRefusal records the single source for both the condition message and the blocker.
+func (report *evictionEvaluation) addRefusal(name string, reason v1alpha1.EvictionBlockReason, message string) {
+	report.refusals = append(report.refusals, v1alpha1.ReplicatedVolumeEvictionBlocker{
+		ReplicaName: name, Reason: reason, Message: message,
+	})
+}
+
+// refusalMessage preserves the evaluation order and the condition's untruncated wording.
+func (report *evictionEvaluation) refusalMessage() string {
+	messages := make([]string, 0, len(report.refusals))
+	for _, refusal := range report.refusals {
+		messages = append(messages, refusal.Message)
+	}
+	return strings.Join(messages, "; ")
+}
+
+// evictionReplicaClass supplies the class-specific checks and wording to the shared
+// eviction decision. LiminalDiskful belongs to the D class, but removal and demotion
+// still require the exact memberType and replicaType.
+type evictionReplicaClass struct {
+	replicaType            v1alpha1.ReplicaType
+	memberType             v1alpha1.DatameshMemberType
+	createKind             layoutActionKind
+	removeKind             layoutActionKind
+	noun                   string
+	readyState             string
+	removalConflictMessage string
+	removedMessage         string
+
+	creationPendingReport     func(*v1alpha1.ReplicatedVolume, []*v1alpha1.ReplicatedVolumeReplica, string, string) (membershipLayoutConvergedReport, string, bool)
+	otherMembersPendingReport func(*v1alpha1.ReplicatedVolume, []*v1alpha1.ReplicatedVolumeReplica, string) []string
+	toAccessReadiness         func(*v1alpha1.ReplicatedVolume, []*v1alpha1.ReplicatedVolumeReplica, string) (bool, string)
+	removalReadiness          func(*v1alpha1.ReplicatedVolume, []*v1alpha1.ReplicatedVolumeReplica, string) (bool, string)
 }
 
 // computeTargetLayoutAction decides the single whitelisted convergence action (if any) that moves
@@ -1070,30 +1449,48 @@ type membershipLayoutConvergedReport struct {
 //     be rolled back); at surplus D counts → Converging, naming the departure and its
 //     datamesh message. Promotion, retypes and TB replacement retain priority; a real
 //     copy deficit still reaches P3 and its creation-in-flight handling.
-//  6. Comparison of actual against intended: equal AND no diskful creation in flight →
+//  6. Eviction: real D deficits fall through to P3, TB deficits to P1/P2. Otherwise,
+//     D/D∅ evictees go first, with need = intendedD + len(diskfulEvictees) - actualD;
+//     TB moves wait untouched. Only with no D/D∅ evictees does the TB path run, with
+//     needTB = intendedTB + len(tbEvictees) - actualTB. Positive need waits for creation of that
+//     class in flight, persists a marker, or creates a replacement for a marker without a live
+//     replacement of the matching spec type. Once every replacement counts, any remaining need
+//     is layout growth and gets an unbound RVR (EvictionBlocked). Creation never shares a pass
+//     with starting its marker. Non-positive need selects only evictees by name: exact member
+//     and RVR class first (spec Access with member D/D∅ or TB reports a requested demotion),
+//     then every other D/D∅ UpToDate (D path) or every other TB operational (TB path).
+//     Only then check attachment: Local waits for the pod with EvictionBlocked; non-Local
+//     uses the matching ToAccessReadiness and retypes the same RVR to Access. Unattached
+//     evictees use RemovalReadiness and normal deletion. Refusals report Converging; no
+//     fallback to P4/P5. Current scheduling failures report CannotConverge. Marked departures
+//     and demotions stay EvictionInProgress; the marker survives until an Access member's
+//     Access RVR loses its backing volume, or both the member and RVR disappear.
+//  7. Comparison of actual against intended: equal AND no diskful creation in flight or evictee →
 //     Converged; otherwise the whitelist below.
 //
 // Whitelist (in-place promotion/recovery is considered before these general patterns; all
 // other mismatches are reported but never acted upon). Repeating each action must
 // end in the intended layout:
 //   - P1 retype (r3→r2): actualD > intendedD && actualTB < intendedTB — convert one Diskful voter
-//     into the missing tie-breaker. A 4D volume at an r2 config becomes 3D+1TB,
-//     then P5 trims the remaining surplus copy.
+//     into the missing tie-breaker (last admissible name). While D evictees remain, only they
+//     are candidates, and P1 waits when none is admissible. A 4D volume at an r2 config
+//     becomes 3D+1TB, then P5 trims the remaining surplus copy.
 //   - P2 tie-breaker deficit: actualD == intendedD && actualTB < intendedTB — create the missing
 //     tie-breaker.
 //   - P3 heal (diskful deficit): actualD < intendedD — create the missing diskful copy
 //     when the in-place TB promotion does not own the deficit. A surplus TB left
 //     over after an add-first growth is handled by P4.
-//   - P4 tie-breaker surplus: actualD == intendedD && actualTB > intendedTB —
+//   - P4 tie-breaker surplus, only without evictees: actualD == intendedD && actualTB > intendedTB —
 //     delete one tie-breaker replica, but only once every counted copy is UpToDate
 //     (computeTargetSurplusTieBreakerRemoval).
-//   - P5 diskful surplus: actualD > intendedD && actualTB >= intendedTB — delete one
+//   - P5 diskful surplus, only without evictees: actualD > intendedD && actualTB >= intendedTB — delete one
 //     unattached Diskful replica allowed by the datamesh removal guards. Departures
 //     and orphans block a second removal; non-UpToDate copies are preferred.
 //
 // P3 and P4 complete an add-first upsize when a copy was already placed before
-// the TB could be reserved. Healthy 2D+TB → 3D uses the in-place promotion instead.
-// The five patterns are mutually exclusive: D deficits belong to P3; equal D counts
+// the TB could be reserved. A TB evictee also uses add-first. Otherwise healthy 2D+TB → 3D
+// uses in-place promotion; an evictee's unstarted reservation is cancelled, but a prepared one stays.
+// Outside the earlier eviction step, the five patterns are mutually exclusive: D deficits belong to P3; equal D counts
 // split by TB deficit/surplus into P2/P4; D surpluses split into P1 when TB is missing
 // and P5 otherwise. Thus the order of the case arms carries no meaning.
 //
@@ -1111,19 +1508,21 @@ type membershipLayoutConvergedReport struct {
 // formula the tie-breaker pattern can afford — leaks: an add-diskful plan that has to raise quorum
 // first enters the member as Access (the vestibule), where the replica IS a member while the layout
 // still does not count it. The invariant that must hold is that counted copies plus copies in
-// flight never exceed the intended copy count through convergence's own doing; the leak breaks it,
+// flight never exceed the intended copy count during ordinary healing (eviction allows
+// intendedD + len(diskfulEvictees) while replacing data members); the leak breaks it,
 // and the cost is an unnecessary resync followed by a P5 removal.
 //
 // The gate is "at least one in flight", NOT "one per missing copy" as it is for tie-breakers. For a
-// tie-breaker the deficit is structurally at most one, so the two formulas are indistinguishable
-// there; a diskful deficit can be two (r1→r3, two copies lost out of four), and the per-deficit
-// formula would put two replicas in flight before either became a member. There is nothing to win:
+// tie-breaker the ordinary deficit is structurally at most one, so the two formulas coincide
+// there (TB eviction also uses at least one in flight, even with multiple evictees). A diskful
+// deficit can be two (r1→r3, two copies lost out of four), and the per-deficit formula would put
+// two replicas in flight before either became a member. There is nothing to win:
 // all add-diskful plans sit in one transition group, which the concurrency tracker serialises per
 // volume, so the second join waits regardless. There is something to lose: the second replica
 // occupies a node (any RVR with a node counts as occupying it), takes a volume-group reservation
 // and gets a logical volume, so capacity is allocated up front and sits idle.
 //
-// The in-flight term in step 6 keeps a pending creation visible when a configuration
+// The in-flight term in step 7 keeps a pending creation visible when a configuration
 // is widened and then reverted. Once a node appears the copy can join and overshoot
 // the intended count, requiring a P5 removal; no dispatch guard refuses that join.
 // Without a volume group the replica has no logical volume yet — only its identifier.
@@ -1131,6 +1530,108 @@ func computeTargetLayoutAction(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	rsp *rspView,
+	liveEvictionNodes map[string]struct{},
+) (targetLayoutAction, membershipLayoutConvergedReport, evictionReport) {
+	var reportEviction evictionEvaluation
+	evictees := computeActualEvictees(rv, rvrs, rsp, liveEvictionNodes)
+	action, report := computeTargetLayoutActionForEvictees(rv, rvrs, rvas, evictees, &reportEviction)
+	// Retain departing or demoted evictees in diagnostics until their backing resources are gone.
+	movesInProgress := slices.Clone(evictees)
+	for _, move := range rv.Status.EvictionMoves {
+		if isEvictionMoveRetained(rv, rvrs, move, liveEvictionNodes) && findEvictionMoveIn(evictees, move.ReplicaName) == nil {
+			movesInProgress = append(movesInProgress, move)
+		}
+	}
+	if len(movesInProgress) > 0 && rv.DeletionTimestamp == nil {
+		slices.SortFunc(movesInProgress, compareEvictionMoves)
+		moves := make([]string, 0, len(movesInProgress))
+		for _, move := range movesInProgress {
+			moves = append(moves, formatEvictionMove(move))
+		}
+		// Use syncbudget.ComputeActualPendingEvictionCopies for the same demand as the limiter.
+		pending := syncbudget.ComputeActualPendingEvictionCopies(rv)
+		if report.status == metav1.ConditionTrue {
+			reportEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+			report.message += "; waiting to remove evictee RVRs and their backing resources"
+		}
+		if reportEviction.reason == "" {
+			reportEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked
+		}
+		intendedD, _ := rv.Status.Configuration.IntendedLayout()
+		report.message = strings.Join(moves, "; ") + ": " + report.message +
+			fmt.Sprintf("; UpToDate voters %d/%d", rv.Status.EffectiveLayout.UpToDateVoters, intendedD+pending)
+	} else {
+		reportEviction.reason = ""
+	}
+	return action, report, evictionReport{
+		reason:   reportEviction.reason,
+		message:  report.message,
+		blockers: computeEvictionBlockersReport(reportEviction, report.message, evictees, movesInProgress, rvrs),
+	}
+}
+
+// computeEvictionBlockersReport binds scheduler diagnostics only to the evictee's own
+// replacement. Refusals captured by convergence take precedence over the volume-level wait.
+// Retained moves outside the action candidates get only the volume-level GuardBlocked
+// message while their evictee RVR still exists. Final sorting follows handoff assembly.
+func computeEvictionBlockersReport(
+	report evictionEvaluation,
+	message string,
+	evictees []v1alpha1.ReplicatedVolumeEvictionMove,
+	movesInProgress []v1alpha1.ReplicatedVolumeEvictionMove,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+) []v1alpha1.ReplicatedVolumeEvictionBlocker {
+	if report.reason != v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked {
+		return nil
+	}
+	blockers := make([]v1alpha1.ReplicatedVolumeEvictionBlocker, 0, len(movesInProgress))
+	for _, evictee := range evictees {
+		blocker := v1alpha1.ReplicatedVolumeEvictionBlocker{
+			ReplicaName: evictee.ReplicaName, Reason: v1alpha1.EvictionBlockReasonGuardBlocked, Message: message,
+		}
+		if refusal := v1alpha1.FindEvictionBlockerIn(report.refusals, evictee.ReplicaName); refusal != nil {
+			blocker = *refusal
+		}
+		if replacement := findRVRByName(rvrs, evictee.ReplacementName); replacement != nil && replacement.DeletionTimestamp == nil {
+			scheduled := obju.StatusCondition(replacement, v1alpha1.ReplicatedVolumeReplicaCondScheduledType)
+			switch {
+			case scheduled.IsFalse().ObservedGenerationCurrent().Eval():
+				blocker.Reason = v1alpha1.EvictionBlockReasonNoEligibleNode
+				cond := obju.GetStatusCondition(replacement, v1alpha1.ReplicatedVolumeReplicaCondScheduledType)
+				blocker.Message = replacement.Name + ": " + cmp.Or(cond.Message, cond.Reason)
+			case scheduled.StatusEqual(metav1.ConditionUnknown).
+				ReasonEqual(v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForResyncSlot).
+				ObservedGenerationCurrent().Eval():
+				blocker.Reason = v1alpha1.EvictionBlockReasonWaitingForResyncSlot
+				cond := obju.GetStatusCondition(replacement, v1alpha1.ReplicatedVolumeReplicaCondScheduledType)
+				blocker.Message = replacement.Name + ": " + cmp.Or(cond.Message, cond.Reason)
+			}
+		}
+		blocker.Message = v1alpha1.TruncateEvictionMessage(blocker.Message)
+		blockers = append(blockers, blocker)
+	}
+	for _, move := range movesInProgress {
+		if findEvictionMoveIn(evictees, move.ReplicaName) != nil || findRVRByName(rvrs, move.ReplicaName) == nil {
+			continue
+		}
+		blockers = append(blockers, v1alpha1.ReplicatedVolumeEvictionBlocker{
+			ReplicaName: move.ReplicaName,
+			Reason:      v1alpha1.EvictionBlockReasonGuardBlocked,
+			Message:     v1alpha1.TruncateEvictionMessage(message),
+		})
+	}
+	return blockers
+}
+
+// computeTargetLayoutActionForEvictees evaluates the ordered convergence steps.
+// The caller adds move identities to every report, including waits on earlier steps.
+func computeTargetLayoutActionForEvictees(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	evictees []v1alpha1.ReplicatedVolumeEvictionMove,
+	outEviction *evictionEvaluation,
 ) (targetLayoutAction, membershipLayoutConvergedReport) {
 	// 1. Deletion: convergence is not evaluated, and no action is ever taken.
 	if rv.DeletionTimestamp != nil {
@@ -1146,29 +1647,46 @@ func computeTargetLayoutAction(
 	actualLayout := formatLayout(actualD, actualTB)
 	intendedLayout := formatLayout(intendedD, intendedTB)
 
+	var diskfulEvictees, tbEvictees []v1alpha1.ReplicatedVolumeEvictionMove
+	for _, evictee := range evictees {
+		if computeActualEvictionReplicaType(rv, rvrs, evictee.ReplicaName) == v1alpha1.ReplicaTypeTieBreaker {
+			tbEvictees = append(tbEvictees, evictee)
+		} else {
+			diskfulEvictees = append(diskfulEvictees, evictee)
+		}
+	}
+
 	// The self-heal artifacts, and with them every step P3 owns.
 	inFlightDiskful := countPendingDiskfulCreations(rv, rvrs)
 	pendingRetypeToDiskful := pendingRetypeToDiskfulMemberNames(rv, rvrs)
 	diskfulRemovalReport, diskfulRemovalPending := computeDiskfulRemovalPendingReport(
 		rv, rvrs, actualD, intendedD, actualLayout, intendedLayout)
+	// Eviction waits for real D/TB deficits: they belong to P3 and P1/P2.
+	deficitsSettled := actualD >= intendedD && actualTB >= intendedTB
 
 	// 2. A layout-changing transition is already moving the composition → no new action.
 	if hasLayoutChangingTransition(rv) {
-		if diskfulRemovalPending {
-			return targetLayoutAction{kind: layoutActionNone}, diskfulRemovalReport
-		}
-		return targetLayoutAction{kind: layoutActionNone}, membershipLayoutConvergedReport{
+		report := membershipLayoutConvergedReport{
 			status:  metav1.ConditionFalse,
 			reason:  v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
 			message: fmt.Sprintf("layout transition in progress: have %s, want %s", actualLayout, intendedLayout),
 		}
+		if diskfulRemovalPending {
+			report = diskfulRemovalReport
+		}
+		if deficitsSettled && !slices.ContainsFunc(rv.Status.DatameshTransitions, func(t v1alpha1.ReplicatedVolumeDatameshTransition) bool {
+			return isLayoutChangingTransition(t) && !isEvictionTransition(rv, t)
+		}) {
+			outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		}
+		return targetLayoutAction{kind: layoutActionNone}, report
 	}
 
 	if action, report, ok := computeTargetPendingPromotionRecovery(rv, rvrs); ok {
 		return action, report
 	}
 
-	if action, report, ok := computeTargetTieBreakerPromotion(rv, rvrs); ok {
+	if action, report, ok := computeTargetTieBreakerPromotion(rv, rvrs, evictees); ok {
 		return action, report
 	}
 
@@ -1224,11 +1742,18 @@ func computeTargetLayoutAction(
 			message = fmt.Sprintf("retype to diskful pending on %s: have %s, want %s",
 				strings.Join(pendingRetypeToDiskful, ", "), actualLayout, intendedLayout)
 		}
-		return targetLayoutAction{kind: layoutActionNone}, membershipLayoutConvergedReport{
+		report := membershipLayoutConvergedReport{
 			status:  metav1.ConditionFalse,
 			reason:  v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
 			message: message,
 		}
+		// The replacement can already be Access while its add plan raises quorum.
+		if deficitsSettled && !slices.ContainsFunc(pendingRetypeToDiskful, func(name string) bool {
+			return !isEvictionReplacement(rv, name)
+		}) {
+			outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		}
+		return targetLayoutAction{kind: layoutActionNone}, report
 	}
 
 	// 4. Tie-breaker replacement (strict create-first): a tie-breaker whose RVR is being deleted
@@ -1237,6 +1762,11 @@ func computeTargetLayoutAction(
 	if action, report, ok := computeTargetTieBreakerReplacement(
 		rv, rvrs, actualD, actualTB, intendedD, intendedTB, actualLayout, intendedLayout,
 	); ok {
+		// A marked TB evictee leaving is the move's own last step; a placement failure blocks it.
+		if report.reason != v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge &&
+			areEvictionMoves(rv, deletingTieBreakerMemberNames(rv, rvrs)) {
+			outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		}
 		return action, report
 	}
 
@@ -1245,10 +1775,23 @@ func computeTargetLayoutAction(
 	// but before equality and P4/P5: matching counts cannot mean Converged while a copy leaves,
 	// and no second removal may race it. Real deficits fall through to P3 and its in-flight gate.
 	if diskfulRemovalPending {
+		// A marked evictee leaving at surplus D counts is the move's own last step.
+		leaving, _ := departingVoterMemberNames(rv, rvrs)
+		if actualD > intendedD && areEvictionMoves(rv, leaving) {
+			outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		}
 		return targetLayoutAction{kind: layoutActionNone}, diskfulRemovalReport
 	}
 
-	// 6. Converged: actual matches intended and no copy is still being created.
+	// 6. Move D/D∅ before TB, after real D/TB deficits are settled.
+	if len(evictees) > 0 && deficitsSettled {
+		if len(diskfulEvictees) > 0 {
+			return computeTargetEvictionAction(rv, rvrs, rvas, diskfulEvictionClass, diskfulEvictees, intendedD+len(diskfulEvictees)-actualD, actualLayout, intendedLayout, outEviction)
+		}
+		return computeTargetEvictionAction(rv, rvrs, rvas, tieBreakerEvictionClass, tbEvictees, intendedTB+len(tbEvictees)-actualTB, actualLayout, intendedLayout, outEviction)
+	}
+
+	// 7. Converged: actual matches intended and no copy is still being created.
 	// A pending creation at matching counts still needs its scheduling/progress report.
 	if actualD == intendedD && actualTB == intendedTB {
 		if inFlightDiskful > 0 {
@@ -1264,9 +1807,27 @@ func computeTargetLayoutAction(
 
 	switch {
 	// P1 retype: too many diskful voters and a tie-breaker deficit.
+	// While D evictees remain, retype only one of them or wait; never consume another copy.
 	case actualD > intendedD && actualTB < intendedTB:
-		name, noCandidateReason := selectRetypeCandidate(rv, rvrs, rvas)
+		evicteeNames := make([]string, 0, len(diskfulEvictees))
+		for _, evictee := range diskfulEvictees {
+			evicteeNames = append(evicteeNames, evictee.ReplicaName)
+		}
+		name, noCandidateReason := selectRetypeCandidate(rv, rvrs, rvas, evicteeNames)
 		if name == "" {
+			if len(evicteeNames) > 0 {
+				for _, evicteeName := range evicteeNames {
+					_, refusal := selectRetypeCandidate(rv, rvrs, rvas, []string{evicteeName})
+					outEviction.addRefusal(evicteeName, v1alpha1.EvictionBlockReasonGuardBlocked, fmt.Sprintf("waiting to retype evictee %s to tie-breaker: %s", evicteeName, refusal))
+				}
+				outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked
+				return targetLayoutAction{kind: layoutActionNone}, membershipLayoutConvergedReport{
+					status: metav1.ConditionFalse,
+					reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+					message: fmt.Sprintf("waiting to retype evictee %s to tie-breaker: %s",
+						strings.Join(evicteeNames, ", "), noCandidateReason),
+				}
+			}
 			return targetLayoutAction{kind: layoutActionNone}, membershipLayoutConvergedReport{
 				status: metav1.ConditionFalse,
 				reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge,
@@ -1354,6 +1915,290 @@ func computeTargetLayoutAction(
 	}
 }
 
+// computeTargetEvictionAction owns replacement creation and evictee removal once
+// ordinary deficits and pending layout changes have been handled by the caller.
+// evictees is the non-empty, name-sorted subset of class from computeActualEvictees.
+// The caller gives D/D∅ priority over TB.
+func computeTargetEvictionAction(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	class evictionReplicaClass,
+	evictees []v1alpha1.ReplicatedVolumeEvictionMove,
+	need int,
+	actualLayout, intendedLayout string,
+	outEviction *evictionEvaluation,
+) (targetLayoutAction, membershipLayoutConvergedReport) {
+	if need > 0 {
+		outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		report := membershipLayoutConvergedReport{
+			status: metav1.ConditionFalse,
+			reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+		}
+		if pendingReport, reason, pending := class.creationPendingReport(rv, rvrs, actualLayout, intendedLayout); pending {
+			outEviction.reason = reason
+			return targetLayoutAction{kind: layoutActionNone}, pendingReport
+		}
+		return computeTargetEvictionReplacementStep(rv, rvrs, evictees, class, report, actualLayout, intendedLayout, outEviction)
+	}
+	evictionReason := v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+	for _, evictee := range evictees {
+		member := rv.Status.Datamesh.FindMemberByName(evictee.ReplicaName)
+		rvr := findRVRByName(rvrs, evictee.ReplicaName)
+		if evictionReplicaTypeOf(member.Type) == class.replicaType && rvr.Spec.Type == v1alpha1.ReplicaTypeAccess {
+			outEviction.addRefusal(evictee.ReplicaName, v1alpha1.EvictionBlockReasonGuardBlocked, computeEvictionDemotionPendingReport(rv, evictee.ReplicaName))
+			continue
+		}
+		if member.Type != class.memberType || rvr.Spec.Type != class.replicaType {
+			outEviction.addRefusal(evictee.ReplicaName, v1alpha1.EvictionBlockReasonGuardBlocked, evictee.ReplicaName+": waiting for member and replica to both be "+string(class.replicaType))
+			continue
+		}
+		pending := class.otherMembersPendingReport(rv, rvrs, evictee.ReplicaName)
+		if len(pending) > 0 {
+			slices.Sort(pending)
+			outEviction.addRefusal(evictee.ReplicaName, v1alpha1.EvictionBlockReasonGuardBlocked, evictee.ReplicaName+": waiting for all other "+class.noun+" members to be "+class.readyState+": "+strings.Join(pending, ", "))
+			continue
+		}
+		if isMemberAttached(member, rvas) {
+			action, report := computeTargetAttachedEvicteeAction(rv, rvrs, member, class.toAccessReadiness, class.noun+" members became "+class.readyState, outEviction)
+			if action.kind != layoutActionNone {
+				return action, report
+			}
+			evictionReason = outEviction.reason
+			continue
+		}
+		if ready, message := class.removalReadiness(rv, rvrs, evictee.ReplicaName); !ready {
+			evictionReason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked
+			outEviction.addRefusal(evictee.ReplicaName, v1alpha1.EvictionBlockReasonGuardBlocked, evictee.ReplicaName+": "+message)
+			continue
+		}
+		outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+		return targetLayoutAction{kind: class.removeKind, removeRVRName: evictee.ReplicaName}, membershipLayoutConvergedReport{
+			status:  metav1.ConditionFalse,
+			reason:  v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+			message: "removing evictee " + evictee.ReplicaName + " after all other " + class.noun + " members became " + class.readyState,
+		}
+	}
+	outEviction.reason = evictionReason
+	return targetLayoutAction{kind: layoutActionNone}, membershipLayoutConvergedReport{
+		status:  metav1.ConditionFalse,
+		reason:  v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+		message: outEviction.refusalMessage(),
+	}
+}
+
+// computeTargetAttachedEvicteeAction shares Local refusal and guarded demotion for D and TB.
+func computeTargetAttachedEvicteeAction(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	member *v1alpha1.DatameshMember,
+	readiness func(*v1alpha1.ReplicatedVolume, []*v1alpha1.ReplicatedVolumeReplica, string) (bool, string),
+	peersReady string,
+	outEviction *evictionEvaluation,
+) (targetLayoutAction, membershipLayoutConvergedReport) {
+	outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked
+	report := membershipLayoutConvergedReport{
+		status: metav1.ConditionFalse,
+		reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+	}
+	if rv.Status.Configuration.VolumeAccess == v1alpha1.VolumeAccessLocal {
+		report.message = fmt.Sprintf("%s: attached with volumeAccess=Local; the replica stays on node %s until the pod leaves", member.Name, member.NodeName)
+		outEviction.addRefusal(member.Name, v1alpha1.EvictionBlockReasonWaitingForPodToLeave, report.message)
+		return targetLayoutAction{kind: layoutActionNone}, report
+	}
+	if ready, message := readiness(rv, rvrs, member.Name); !ready {
+		report.message = member.Name + ": " + message
+		outEviction.addRefusal(member.Name, v1alpha1.EvictionBlockReasonGuardBlocked, report.message)
+		return targetLayoutAction{kind: layoutActionNone}, report
+	}
+	outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress
+	report.message = "demoting attached evictee " + member.Name + " to Access after all other " + peersReady + "; the pod keeps the volume over the network"
+	return targetLayoutAction{kind: layoutActionRetypeToAccess, retypeRVRName: member.Name}, report
+}
+
+// computeActualDatameshRequestMessage returns the first non-empty request message for name.
+func computeActualDatameshRequestMessage(rv *v1alpha1.ReplicatedVolume, name string) string {
+	for _, request := range rv.Status.DatameshReplicaRequests {
+		if request.Name == name && request.Message != "" {
+			return request.Message
+		}
+	}
+	return ""
+}
+
+// computeEvictionDemotionPendingReport names the requested retype and preserves any
+// datamesh dispatch blocker until the transition starts.
+func computeEvictionDemotionPendingReport(rv *v1alpha1.ReplicatedVolume, name string) string {
+	message := "demotion of " + name + " to Access requested; waiting for the datamesh to start it"
+	if requestMessage := computeActualDatameshRequestMessage(rv, name); requestMessage != "" {
+		return message + ": " + requestMessage
+	}
+	return message
+}
+
+// computeTargetEvictionReplacementStep is the positive-need tail shared by both eviction paths,
+// after their class-specific in-flight gate: persist a marker, create a replacement of the
+// evictee's class, wait for it to join the layout, or grow the layout with an unbound replica.
+func computeTargetEvictionReplacementStep(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evictees []v1alpha1.ReplicatedVolumeEvictionMove,
+	class evictionReplicaClass,
+	report membershipLayoutConvergedReport,
+	actualLayout, intendedLayout string,
+	outEviction *evictionEvaluation,
+) (targetLayoutAction, membershipLayoutConvergedReport) {
+	for _, evictee := range evictees {
+		if findEvictionMove(rv, evictee.ReplicaName) == nil {
+			report.message = "persisting move before replacement creation for " + evictee.ReplicaName
+			return targetLayoutAction{kind: layoutActionStartEvictionMove, evicteeName: evictee.ReplicaName}, report
+		}
+	}
+	for _, evictee := range evictees {
+		if !isEvictionReplacementLive(rvrs, evictee, class.replicaType) {
+			report.message = fmt.Sprintf("creating replacement %s replica for %s", class.noun, evictee.ReplicaName)
+			return targetLayoutAction{kind: class.createKind, evicteeName: evictee.ReplicaName}, report
+		}
+	}
+	if slices.ContainsFunc(evictees, func(evictee v1alpha1.ReplicatedVolumeEvictionMove) bool {
+		member := rv.Status.Datamesh.FindMemberByName(evictee.ReplacementName)
+		return member == nil || evictionReplicaTypeOf(member.Type) != class.replicaType
+	}) {
+		report.message = fmt.Sprintf("waiting for replacement to join the %s layout", class.noun)
+		return targetLayoutAction{kind: layoutActionNone}, report
+	}
+	// Every replacement already counts, yet copies are still missing: the intended
+	// count grew mid-move. That growth goes first with an unbound copy; the move waits.
+	outEviction.reason = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked
+	report.message = fmt.Sprintf("layout growth ahead of the move: creating %s replica (have %s, want %s)", class.noun, actualLayout, intendedLayout)
+	return targetLayoutAction{kind: class.createKind}, report
+}
+
+// computeDiskfulEvictionCreationPendingReport preserves the diskful scheduling and
+// resync-slot diagnostics. Only the move's own placed, unqueued replacement is progress;
+// an empty eviction reason lets the outer decision supply the volume-level fallback.
+// The boolean reports whether any creation is pending.
+func computeDiskfulEvictionCreationPendingReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	actualLayout, intendedLayout string,
+) (membershipLayoutConvergedReport, string, bool) {
+	if countPendingDiskfulCreations(rv, rvrs) == 0 {
+		return membershipLayoutConvergedReport{}, "", false
+	}
+	report := computeDiskfulCreationPendingReport(rv, rvrs, actualLayout, intendedLayout, false)
+	if report.reason != v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge &&
+		computeActualPendingDiskfulResyncSlotWait(rv, rvrs) == "" &&
+		!slices.ContainsFunc(rvrs, func(rvr *v1alpha1.ReplicatedVolumeReplica) bool {
+			return isDiskfulCreationInFlight(rv, rvr) && !isEvictionReplacement(rv, rvr.Name)
+		}) {
+		return report, v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress, true
+	}
+	return report, "", true
+}
+
+// computeTieBreakerEvictionCreationPendingReport waits for a TB replacement to join.
+// Scheduling failures and unrelated TB creations block the move; TB needs no resync slot.
+// The boolean reports whether any creation is pending.
+func computeTieBreakerEvictionCreationPendingReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	actualLayout, intendedLayout string,
+) (membershipLayoutConvergedReport, string, bool) {
+	if countPendingTieBreakerCreations(rv, rvrs) == 0 {
+		return membershipLayoutConvergedReport{}, "", false
+	}
+	report := membershipLayoutConvergedReport{
+		status:  metav1.ConditionFalse,
+		reason:  v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+		message: fmt.Sprintf("tie-breaker creation pending: have %s, want %s", actualLayout, intendedLayout),
+	}
+	if failure := computeActualPendingTieBreakerSchedulingFailure(rv, rvrs); failure != "" {
+		report.reason = v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge
+		report.message = "cannot place replacement tie-breaker replica: " + failure
+		return report, v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked, true
+	}
+	if slices.ContainsFunc(rvrs, func(rvr *v1alpha1.ReplicatedVolumeReplica) bool {
+		return isTieBreakerCreationInFlight(rv, rvr) && !isEvictionReplacement(rv, rvr.Name)
+	}) {
+		return report, v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked, true
+	}
+	return report, v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress, true
+}
+
+// computeOtherDiskfulMembersPendingReport names the other D/D∅ members that are not UpToDate.
+func computeOtherDiskfulMembersPendingReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evicteeName string,
+) []string {
+	var pending []string
+	for _, member := range rv.Status.Datamesh.Members {
+		if member.Name == evicteeName || !isDiskfulLayoutMemberType(member.Type) {
+			continue
+		}
+		rvr := findRVRByName(rvrs, member.Name)
+		if member.Type != v1alpha1.DatameshMemberTypeDiskful || rvr == nil || rvr.Status.BackingVolume == nil || rvr.Status.BackingVolume.State != v1alpha1.DiskStateUpToDate {
+			pending = append(pending, member.Name)
+		}
+	}
+	return pending
+}
+
+// computeOtherTieBreakerMembersPendingReport names non-operational TBs and their guard messages.
+func computeOtherTieBreakerMembersPendingReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evicteeName string,
+) []string {
+	var pending []string
+	peers := computeActualTieBreakerPeers(rv, rvrs)
+	for _, member := range rv.Status.Datamesh.Members {
+		if member.Name == evicteeName || member.Type != v1alpha1.DatameshMemberTypeTieBreaker {
+			continue
+		}
+		if ready, message := datamesh.IsTieBreakerOperational(findRVRByName(rvrs, member.Name), peers, rv.Status.DatameshRevision); !ready {
+			pending = append(pending, member.Name+": "+message)
+		}
+	}
+	return pending
+}
+
+// diskfulEvictionClass binds the data-copy checks and wording for D/D∅ moves.
+var diskfulEvictionClass = evictionReplicaClass{
+	replicaType:               v1alpha1.ReplicaTypeDiskful,
+	memberType:                v1alpha1.DatameshMemberTypeDiskful,
+	createKind:                layoutActionCreateDiskful,
+	removeKind:                layoutActionRemoveDiskful,
+	noun:                      "diskful",
+	removalConflictMessage:    "Converging layout: surplus diskful was replaced under the same name, requeuing",
+	removedMessage:            "Converging layout: deleted surplus Diskful replica",
+	readyState:                "UpToDate",
+	creationPendingReport:     computeDiskfulEvictionCreationPendingReport,
+	otherMembersPendingReport: computeOtherDiskfulMembersPendingReport,
+	toAccessReadiness:         datamesh.DiskfulToAccessReadiness,
+	removalReadiness: func(rv *v1alpha1.ReplicatedVolume, rvrs []*v1alpha1.ReplicatedVolumeReplica, name string) (bool, string) {
+		ready, _, message := datamesh.DiskfulRemovalReadiness(rv, rvrs, name)
+		return ready, message
+	},
+}
+
+// tieBreakerEvictionClass binds the operational-vote checks and wording for TB moves.
+var tieBreakerEvictionClass = evictionReplicaClass{
+	replicaType:               v1alpha1.ReplicaTypeTieBreaker,
+	memberType:                v1alpha1.DatameshMemberTypeTieBreaker,
+	createKind:                layoutActionCreateTieBreaker,
+	removeKind:                layoutActionRemoveTieBreaker,
+	noun:                      "tie-breaker",
+	removalConflictMessage:    "Converging layout: surplus tie-breaker was replaced under the same name, requeuing",
+	removedMessage:            "Converging layout: deleted surplus TieBreaker replica",
+	readyState:                "operational",
+	creationPendingReport:     computeTieBreakerEvictionCreationPendingReport,
+	otherMembersPendingReport: computeOtherTieBreakerMembersPendingReport,
+	toAccessReadiness:         datamesh.TieBreakerToAccessReadiness,
+	removalReadiness:          datamesh.TieBreakerRemovalReadiness,
+}
+
 // departingVoterMemberNames returns the sorted names of voter members on their way out:
 // deleting ones, whose RVR carries a deletion timestamp, and orphans, whose RVR is gone and
 // which the datamesh force-removes on its own.
@@ -1396,11 +2241,8 @@ func computeDiskfulRemovalPendingReport(
 		return membershipLayoutConvergedReport{}, false
 	}
 	for i, name := range leaving {
-		for _, request := range rv.Status.DatameshReplicaRequests {
-			if request.Name == name && request.Message != "" {
-				leaving[i] += ": " + request.Message
-				break
-			}
+		if message := computeActualDatameshRequestMessage(rv, name); message != "" {
+			leaving[i] += ": " + message
 		}
 	}
 	slices.Sort(leaving)
@@ -1453,7 +2295,7 @@ func computeTargetSurplusDiskfulRemoval(
 	}
 }
 
-// selectSurplusDiskfulCandidate prefers a non-UpToDate copy, then the
+// selectSurplusDiskfulCandidate, used only without evictees, prefers a non-UpToDate copy, then the
 // lexicographically last name. Only exact Diskful members with Diskful RVRs are
 // eligible. Attachment (including active RVAs) is checked before the datamesh's
 // own removal guards; no redundancy/quorum arithmetic is duplicated here.
@@ -1536,16 +2378,7 @@ func computeTargetPendingPromotionRecovery(
 		reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
 	}
 	if rv.Status.Configuration.GuaranteedMinimumDataRedundancy == 0 {
-		// No LVG means the scheduler has not committed any storage or resync
-		// reservation. The patch's resourceVersion protects that assumption
-		// against a concurrent scheduler write on this same RVR.
-		canCancel := tb.Spec.LVMVolumeGroupName == "" && tb.Spec.LVMVolumeGroupThinPoolName == "" && tb.Status.BackingVolume == nil
-		for _, request := range rv.Status.DatameshReplicaRequests {
-			if request.Name == tb.Name {
-				canCancel = false
-			}
-		}
-		if canCancel {
+		if computeActualPromotionCanCancel(rv, tb) {
 			report.message = fmt.Sprintf("cancelling unstarted tie-breaker promotion on %s after the target returned to R2", tb.Name)
 			return targetLayoutAction{kind: layoutActionRetypeToTieBreaker, retypeRVRName: tb.Name}, report, true
 		}
@@ -1573,13 +2406,25 @@ func computeTargetPendingPromotionRecovery(
 	return targetLayoutAction{kind: layoutActionCreateDiskful}, report, true
 }
 
+// computeActualPromotionCanCancel reports whether a TB's Diskful reservation has
+// not committed storage or a replica request. The patch's resourceVersion guards
+// against a concurrent scheduler write before cancellation.
+func computeActualPromotionCanCancel(rv *v1alpha1.ReplicatedVolume, tb *v1alpha1.ReplicatedVolumeReplica) bool {
+	return tb.Spec.LVMVolumeGroupName == "" && tb.Spec.LVMVolumeGroupThinPoolName == "" && tb.Status.BackingVolume == nil &&
+		!slices.ContainsFunc(rv.Status.DatameshReplicaRequests, func(request v1alpha1.ReplicatedVolumeDatameshReplicaRequest) bool {
+			return request.Name == tb.Name
+		})
+}
+
 // computeTargetTieBreakerPromotion prefers the existing TB for R2 -> R3. A
 // pending Diskful spec on that same member is the durable reservation. Another
 // diskful copy already in flight is never discarded to make room: before the
-// reservation it keeps its existing path, after it the conflict is reported.
+// reservation it keeps its existing path, after it the conflict is reported. A TB evictee
+// is not reserved; an unstarted reservation is cancelled, while a prepared one keeps this path.
 func computeTargetTieBreakerPromotion(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evictees []v1alpha1.ReplicatedVolumeEvictionMove,
 ) (targetLayoutAction, membershipLayoutConvergedReport, bool) {
 	if !datamesh.IsR2ToR3Promotion(rv) {
 		return targetLayoutAction{}, membershipLayoutConvergedReport{}, false
@@ -1597,6 +2442,15 @@ func computeTargetTieBreakerPromotion(
 	report := membershipLayoutConvergedReport{
 		status: metav1.ConditionFalse,
 		reason: v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging,
+	}
+	if findEvictionMoveIn(evictees, tb.Name) != nil {
+		if tb.Spec.Type == v1alpha1.ReplicaTypeTieBreaker {
+			return targetLayoutAction{}, membershipLayoutConvergedReport{}, false
+		}
+		if tb.Spec.Type == v1alpha1.ReplicaTypeDiskful && computeActualPromotionCanCancel(rv, tb) {
+			report.message = fmt.Sprintf("cancelling unstarted tie-breaker promotion on evictee %s; a new diskful replica will be placed off the evicting node", tb.Name)
+			return targetLayoutAction{kind: layoutActionRetypeToTieBreaker, retypeRVRName: tb.Name}, report, true
+		}
 	}
 	for _, rvr := range rvrs {
 		if rvr.Name == tb.Name || !isDiskfulCreationInFlight(rv, rvr) {
@@ -1934,8 +2788,10 @@ func computeActualTieBreakerPeers(
 }
 
 // selectRetypeCandidate deterministically chooses the Diskful replica to retype into a
-// tie-breaker for a P1 convergence, or returns ("", reason) when none is admissible (the reason
-// feeds the CannotConverge message).
+// tie-breaker for a P1 convergence, or returns ("", reason) when none is admissible.
+// A non-empty onlyNames restricts both selection and refusal classification to those replicas;
+// an empty slice considers all members. P1 restricts the search to D evictees while any remain,
+// reporting a Converging wait on refusal; without D evictees refusal means CannotConverge.
 //
 // A Diskful member is an admissible candidate when:
 //   - its RVR spec.type is still Diskful (not already requested to change),
@@ -1954,12 +2810,13 @@ func computeActualTieBreakerPeers(
 //     non-convergible layout (e.g. two zones holding 2D and 1D) would pick a candidate whose
 //     dispatch stays blocked forever, reporting Converging instead of CannotConverge.
 //
-// Among admissible candidates the lexicographically last RVR name is chosen (arbitrary but stable
-// and deterministic).
+// Among admissible candidates in the allowed set, choose the lexicographically last RVR name
+// (stable and deterministic). Never fall back to replicas outside the allowed set.
 func selectRetypeCandidate(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	onlyNames []string,
 ) (name, reason string) {
 	topology := rv.Status.Configuration.Topology
 	transZonal := topology == v1alpha1.TopologyTransZonal
@@ -2006,6 +2863,9 @@ func selectRetypeCandidate(
 	)
 	for i := range rv.Status.Datamesh.Members {
 		m := &rv.Status.Datamesh.Members[i]
+		if len(onlyNames) > 0 && !slices.Contains(onlyNames, m.Name) {
+			continue
+		}
 		if m.Type != v1alpha1.DatameshMemberTypeDiskful {
 			continue
 		}
@@ -2036,16 +2896,14 @@ func selectRetypeCandidate(
 			continue
 		}
 
-		if m.Name > chosen {
-			chosen = m.Name
-		}
+		chosen = max(chosen, m.Name)
 	}
 
 	if chosen != "" {
 		return chosen, ""
 	}
 
-	// Classify why no candidate is admissible (for the CannotConverge message).
+	// Classify why no candidate in the allowed set is admissible.
 	switch {
 	case !sawDiskful:
 		return "", "no diskful replicas found"
@@ -2151,28 +3009,25 @@ func computeActualPendingSchedulingFailure(
 	return strings.Join(msgs, " | ")
 }
 
-// applyRVRRetypeToTieBreaker applies the P1 retype target to the RVR main patch domain: it flips
-// spec.type to TieBreaker and clears the backing-volume fields that only a Diskful replica may
-// carry.
+// applyRVRRetype applies a non-Diskful type to the RVR main patch domain and clears
+// the backing-volume fields that only a Diskful replica may carry.
 //
 // Both writes belong to the SAME patch: the API rejects backing-volume fields on a non-Diskful
 // replica ("lvmVolumeGroupName can only be set for Diskful type", see
 // ReplicatedVolumeReplicaSpec), so a patch that only flips the type never lands and the migration
-// retries forever. This matches the datamesh plan, which clears the backing volume on the D∅ → TB
-// step. The LLV survives the clearing: for a datamesh member the intended backing volume is
+// retries forever. This matches the datamesh plans, which clear the backing volume on the
+// D∅ → TB or D∅ → A step. The LLV survives the clearing: for a datamesh member the intended backing volume is
 // derived from the member record, not from the RVR spec, so it is kept until the member actually
 // leaves (see computeIntendedBackingVolume).
-func applyRVRRetypeToTieBreaker(rvr *v1alpha1.ReplicatedVolumeReplica) {
-	rvr.Spec.Type = v1alpha1.ReplicaTypeTieBreaker
+func applyRVRRetype(rvr *v1alpha1.ReplicatedVolumeReplica, replicaType v1alpha1.ReplicaType) {
+	rvr.Spec.Type = replicaType
 	rvr.Spec.LVMVolumeGroupName = ""
 	rvr.Spec.LVMVolumeGroupThinPoolName = ""
 }
 
 // isMemberAttached reports whether the given member is currently attached: either the datamesh
 // member is marked Attached (published / DRBD Primary) or an active (non-deleting) RVA targets its
-// node. Attached replicas are excluded as retype and diskful-removal candidates to protect live I/O; an
-// attached tie-breaker has its removal deferred (the datamesh guard guardNotAttached would block
-// the Leave anyway).
+// node.
 func isMemberAttached(m *v1alpha1.DatameshMember, rvas []*v1alpha1.ReplicatedVolumeAttachment) bool {
 	if m.Attached {
 		return true
@@ -2513,6 +3368,11 @@ func (r *Reconciler) reconcileRVRFinalizers(
 			base := rvr.DeepCopy()
 			obju.RemoveFinalizer(rvr, v1alpha1.RVControllerFinalizer)
 			if err := r.patchRVR(rf.Ctx(), rvr, base); err != nil {
+				if apierrors.IsConflict(err) {
+					// An RVR deleted earlier in this pass has a stale resourceVersion. Its
+					// deletion event requeues the RV; failing here would drop this pass's status.
+					continue
+				}
 				return rf.Failf(err, "removing finalizer from RVR %s", rvr.Name)
 			}
 		}
@@ -3045,6 +3905,8 @@ func (r *Reconciler) reconcileLayoutStatus(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	rsp *rspView,
+	liveEvictionNodes map[string]struct{},
 ) (outcome flow.ReconcileOutcome) {
 	rf := flow.BeginReconcile(ctx, "layout-status")
 	defer rf.OnEnd(&outcome)
@@ -3055,7 +3917,7 @@ func (r *Reconciler) reconcileLayoutStatus(
 		return rf.Continue()
 	}
 
-	report := computeLayoutReport(rv, rvrs, rvas)
+	report := computeLayoutReport(rv, rvrs, rvas, rsp, liveEvictionNodes)
 
 	changed := applyMembershipLayout(rv, report.membershipLayout)
 	switch report.converged.status {
@@ -3105,22 +3967,36 @@ func computeActualLayout(rv *v1alpha1.ReplicatedVolume) (diskful, tiebreakers in
 // It deliberately does NOT filter by Group: ForceRemoveReplica lives in the Emergency group, so
 // a Group == VotingMembership filter would silently drop it.
 func hasLayoutChangingTransition(rv *v1alpha1.ReplicatedVolume) bool {
-	for i := range rv.Status.DatameshTransitions {
-		t := &rv.Status.DatameshTransitions[i]
-		switch t.Type {
-		case v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica,
-			v1alpha1.ReplicatedVolumeDatameshTransitionTypeRemoveReplica,
-			v1alpha1.ReplicatedVolumeDatameshTransitionTypeForceRemoveReplica:
-			if isLayoutReplicaType(t.ReplicaType) {
-				return true
-			}
-		case v1alpha1.ReplicatedVolumeDatameshTransitionTypeChangeReplicaType:
-			if isLayoutReplicaType(t.FromReplicaType) || isLayoutReplicaType(t.ToReplicaType) {
-				return true
-			}
-		}
+	return slices.ContainsFunc(rv.Status.DatameshTransitions, isLayoutChangingTransition)
+}
+
+// isLayoutChangingTransition is the shared classification for convergence and eviction progress.
+func isLayoutChangingTransition(t v1alpha1.ReplicatedVolumeDatameshTransition) bool {
+	switch t.Type {
+	case v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica,
+		v1alpha1.ReplicatedVolumeDatameshTransitionTypeRemoveReplica,
+		v1alpha1.ReplicatedVolumeDatameshTransitionTypeForceRemoveReplica:
+		return isLayoutReplicaType(t.ReplicaType)
+	case v1alpha1.ReplicatedVolumeDatameshTransitionTypeChangeReplicaType:
+		return isLayoutReplicaType(t.FromReplicaType) || isLayoutReplicaType(t.ToReplicaType)
+	default:
+		return false
 	}
-	return false
+}
+
+// isEvictionTransition recognizes the replacement's addition, the marked evictee's departure,
+// or its ChangeReplicaType to Access. Other retypes retain priority over eviction.
+func isEvictionTransition(rv *v1alpha1.ReplicatedVolume, t v1alpha1.ReplicatedVolumeDatameshTransition) bool {
+	switch t.Type {
+	case v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica:
+		return isEvictionReplacement(rv, t.ReplicaName)
+	case v1alpha1.ReplicatedVolumeDatameshTransitionTypeRemoveReplica:
+		return findEvictionMove(rv, t.ReplicaName) != nil
+	case v1alpha1.ReplicatedVolumeDatameshTransitionTypeChangeReplicaType:
+		return t.ToReplicaType == v1alpha1.ReplicaTypeAccess && findEvictionMove(rv, t.ReplicaName) != nil
+	default:
+		return false
+	}
 }
 
 // isLayoutReplicaType reports whether a replica of this type is counted by the layout
@@ -3143,21 +4019,24 @@ type layoutReport struct {
 // computeLayoutReport produces the status.membershipLayout string and the MembershipLayoutConverged report by
 // reusing the convergence decision (computeTargetLayoutAction), so the reported reason always
 // matches what reconcileLayoutConvergence does this pass:
-//   - actual == intended, with no pending layout work       → True / Converged
+//   - actual == intended, with no pending layout work or evictee → True / Converged
 //   - a membership transition or a queued action is moving  → False / Converging
 //     the layout (retype requested / TB creation pending)
-//   - a whitelist pattern applies but no admissible candidate → False / CannotConverge
+//   - an eviction move is progressing or waiting for removal → False / Converging
+//   - an ordinary pattern has no admissible candidate, or scheduling fails → False / CannotConverge
 //   - mismatch outside the whitelist                        → False / TransitionUnsupported
 //
-// A matching layout is reported Converged regardless of unrelated active transitions
+// A matching layout with no pending work or evictee is Converged regardless of unrelated active transitions
 // (e.g. attach/resize), so the condition does not flap while the layout is already correct.
 func computeLayoutReport(
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	rvas []*v1alpha1.ReplicatedVolumeAttachment,
+	rsp *rspView,
+	liveEvictionNodes map[string]struct{},
 ) layoutReport {
 	actualD, actualTB := computeActualLayout(rv)
-	_, convergedReport := computeTargetLayoutAction(rv, rvrs, rvas)
+	_, convergedReport, _ := computeTargetLayoutAction(rv, rvrs, rvas, rsp, liveEvictionNodes)
 	return layoutReport{
 		membershipLayout: ptr.To(formatLayout(actualD, actualTB)),
 		converged:        convergedReport,
@@ -3485,9 +4364,11 @@ func (r *Reconciler) reconcileDeletion(
 // evacuationView is computed once from the RSC strategy, RSP eligibility and Node readiness.
 // evacuees contains current members only; graceExpiresAt schedules the next readiness check.
 // Both are empty when automatic RollingRepair is disabled or no RSC exists.
+// Handoff messages retain the observed cause, also during cleanup after membership removal.
 type evacuationView struct {
-	evacuees       datamesh.Evacuees
-	graceExpiresAt time.Time
+	evacuees        datamesh.Evacuees
+	graceExpiresAt  time.Time
+	handoffMessages map[string]string
 	// The engine's final dispatch verdict, reused by placement reporting.
 	candidate string
 	blocked   string
@@ -3679,6 +4560,24 @@ func (r *Reconciler) deleteDRBDROp(ctx context.Context, obj *v1alpha1.DRBDResour
 	}
 	obj.DeletionTimestamp = ptr.To(metav1.Now())
 	return nil
+}
+
+// --- RNE ---
+
+// getLiveEvictionNodeNames lists RNEs once through the cached client and returns the
+// set of nodes with non-deleting requests. RNE names equal their immutable node names.
+func (r *Reconciler) getLiveEvictionNodeNames(ctx context.Context) (map[string]struct{}, error) {
+	var rnes v1alpha1.ReplicatedNodeEvictionList
+	if err := r.cl.List(ctx, &rnes, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, err
+	}
+	names := make(map[string]struct{}, len(rnes.Items))
+	for i := range rnes.Items {
+		if rnes.Items[i].DeletionTimestamp.IsZero() {
+			names[rnes.Items[i].Spec.NodeName] = struct{}{}
+		}
+	}
+	return names, nil
 }
 
 // --- RSP ---

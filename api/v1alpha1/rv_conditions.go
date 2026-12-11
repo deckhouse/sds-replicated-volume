@@ -128,6 +128,8 @@ const (
 	ReplicatedVolumeCondSatisfyEligibleNodesType                               = "SatisfyEligibleNodes"
 	ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked    = "ConflictResolutionBlocked"    // Evacuation is blocked by a safety guard.
 	ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress = "ConflictResolutionInProgress" // Eligible nodes conflict resolution is in progress.
+	ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked              = "EvictionBlocked"              // Planned eviction is waiting for placement, another layout change or safe removal.
+	ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress           = "EvictionInProgress"           // Planned eviction is creating, synchronizing or retiring a replica.
 	ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes  = "InConflictWithEligibleNodes"  // Some replicas are on non-eligible nodes.
 	ReplicatedVolumeCondSatisfyEligibleNodesReasonSatisfyEligibleNodes         = "SatisfyEligibleNodes"         // All replicas are on eligible nodes.
 )

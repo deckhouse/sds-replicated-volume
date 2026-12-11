@@ -526,8 +526,8 @@ var _ = Describe("ConfigurationRolledOut rollout strategy reason", func() {
 		Expect(satisfy).NotTo(BeNil())
 		Expect(satisfy.Status).To(Equal(metav1.ConditionFalse))
 		Expect(satisfy.Reason).To(Equal(v1alpha1.ReplicatedStorageClassCondVolumesSatisfyEligibleNodesReasonConflictResolutionInProgress))
-		Expect(satisfy.Message).To(Equal("1 volume(s) have replicas on non-eligible nodes: " +
-			"0 evacuating, 0 blocked (needs attention); 1 in other conflicts"))
+		Expect(satisfy.Message).To(Equal("1 volume(s) have unresolved replica placement: " +
+			"0 resolving, 0 blocked (needs attention); 1 in other conflicts"))
 	})
 })
 
@@ -583,41 +583,46 @@ var _ = Describe("VolumesSatisfyEligibleNodes conflict report", func() {
 			Expect(outcome.Error()).To(BeNil())
 			Expect(outcome.DidChange()).To(BeFalse())
 		},
+		Entry("RollingRepair: eviction progress and blockers", false, []string{
+			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress,
+			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked,
+		}, "2 volume(s) have unresolved replica placement: "+
+			"1 resolving, 1 blocked (needs attention); 0 in other conflicts"),
 		Entry("RollingRepair: only evacuating", false, []string{
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress,
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress,
-		}, "2 volume(s) have replicas on non-eligible nodes: "+
-			"2 evacuating, 0 blocked (needs attention); 0 in other conflicts"),
-		Entry("RollingRepair: evacuating, blocked and other conflicts", false, []string{
+		}, "2 volume(s) have unresolved replica placement: "+
+			"2 resolving, 0 blocked (needs attention); 0 in other conflicts"),
+		Entry("RollingRepair: resolving, blocked and other conflicts", false, []string{
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress,
 			"FutureQueueReason",
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked,
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes,
 			"FutureConflictReason",
 			"",
-		}, "6 volume(s) have replicas on non-eligible nodes: "+
-			"1 evacuating, 1 blocked (needs attention); 4 in other conflicts"),
+		}, "6 volume(s) have unresolved replica placement: "+
+			"1 resolving, 1 blocked (needs attention); 4 in other conflicts"),
 		Entry("RollingRepair: only other conflicts", false, []string{
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes,
 			"FutureConflictReason",
 			"",
-		}, "3 volume(s) have replicas on non-eligible nodes: "+
-			"0 evacuating, 0 blocked (needs attention); 3 in other conflicts"),
+		}, "3 volume(s) have unresolved replica placement: "+
+			"0 resolving, 0 blocked (needs attention); 3 in other conflicts"),
 		Entry("RollingRepair: only blocked", false, []string{
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked,
-		}, "1 volume(s) have replicas on non-eligible nodes: "+
-			"0 evacuating, 1 blocked (needs attention); 0 in other conflicts"),
+		}, "1 volume(s) have unresolved replica placement: "+
+			"0 resolving, 1 blocked (needs attention); 0 in other conflicts"),
 		Entry("RollingRepair: only unknown reasons", false, []string{
 			"FutureQueueReason",
-		}, "1 volume(s) have replicas on non-eligible nodes: "+
-			"0 evacuating, 0 blocked (needs attention); 1 in other conflicts"),
+		}, "1 volume(s) have unresolved replica placement: "+
+			"0 resolving, 0 blocked (needs attention); 1 in other conflicts"),
 		Entry("Manual: preserves the message regardless of volume reasons", true, []string{
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress,
 			"FutureQueueReason",
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked,
 			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes,
 			"FutureConflictReason",
-		}, "5 volume(s) have replicas on non-eligible nodes; resolution strategy is Manual"),
+		}, "5 volume(s) have unresolved replica placement; resolution strategy is Manual"),
 	)
 
 	It("groups exactly the conflicts counted by the summary", func() {
@@ -653,8 +658,8 @@ var _ = Describe("VolumesSatisfyEligibleNodes conflict report", func() {
 		Expect(*rsc.Status.Volumes.InConflictWithEligibleNodes).To(Equal(int32(3)))
 		cond := obju.GetStatusCondition(rsc, v1alpha1.ReplicatedStorageClassCondVolumesSatisfyEligibleNodesType)
 		Expect(cond).NotTo(BeNil())
-		Expect(cond.Message).To(Equal("3 volume(s) have replicas on non-eligible nodes: " +
-			"1 evacuating, 1 blocked (needs attention); 1 in other conflicts"))
+		Expect(cond.Message).To(Equal("3 volume(s) have unresolved replica placement: " +
+			"1 resolving, 1 blocked (needs attention); 1 in other conflicts"))
 	})
 
 	It("updates the report when only a conflict reason changes and clears it after resolution", func() {
@@ -672,8 +677,8 @@ var _ = Describe("VolumesSatisfyEligibleNodes conflict report", func() {
 		Expect(*rsc.Status.Volumes.InConflictWithEligibleNodes).To(Equal(int32(1)))
 		cond := obju.GetStatusCondition(rsc, v1alpha1.ReplicatedStorageClassCondVolumesSatisfyEligibleNodesType)
 		Expect(cond).NotTo(BeNil())
-		Expect(cond.Message).To(Equal("1 volume(s) have replicas on non-eligible nodes: " +
-			"0 evacuating, 1 blocked (needs attention); 0 in other conflicts"))
+		Expect(cond.Message).To(Equal("1 volume(s) have unresolved replica placement: " +
+			"0 resolving, 1 blocked (needs attention); 0 in other conflicts"))
 
 		rvs[0].conditions.satisfyEligibleNodes.status = metav1.ConditionTrue
 		outcome = ensureVolumeSummaryAndConditions(ctx, rsc, rvs)

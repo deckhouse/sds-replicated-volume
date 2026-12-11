@@ -11,6 +11,12 @@ across all canonical layouts, topologies, and feature variants.
 
 ---
 
+## Node eviction guard
+
+- **Evicting node blocks data and voting additions.** D, TB and sD AddReplica requests and
+  `tb-to-d/v2` are blocked with `node <name> is being evicted (ReplicatedNodeEviction)`; Access
+  passes. Without a membership request the guard blocks.
+
 ## 1. AddReplica(A)
 
 - **Dispatch: creates Access member with correct fields.**

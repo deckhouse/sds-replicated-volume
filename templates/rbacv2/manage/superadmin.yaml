@@ -6,9 +6,9 @@ metadata:
   name: d8:system-capability:sds-replicated-volume:superadmin
   {{- include "helm_lib_module_labels" (list . (dict "rbac.deckhouse.io/aggregate-to-storage-as" "superadmin" "rbac.deckhouse.io/capability" "system-capability.sds-replicated-volume.superadmin" "rbac.deckhouse.io/kind" "capability" "rbac.deckhouse.io/namespace" "d8-sds-replicated-volume" "rbac.deckhouse.io/scope" "system")) | nindent 2 }}
   annotations:
-    en.meta.deckhouse.io/description: "Read ReplicatedVolume and DRBDResource resources, which hold the DRBD shared secret of every volume, and create and delete DRBDResourceOperation and DRBDNodeOperation resources, the DRBD maintenance operations of the new control plane, such as ForcePrimary, Invalidate, CreateNewUUID and UpdateDRBD."
+    en.meta.deckhouse.io/description: "Read ReplicatedVolume and DRBDResource resources, which hold the DRBD shared secret of every volume, create and delete DRBDResourceOperation and DRBDNodeOperation resources, the DRBD maintenance operations of the new control plane, such as ForcePrimary, Invalidate, CreateNewUUID and UpdateDRBD, and create and delete ReplicatedNodeEviction resources, which move every volume replica off a node taken out of service."
     en.meta.deckhouse.io/title: "Module sds-replicated-volume: DRBD operations and volumes"
-    ru.meta.deckhouse.io/description: "Чтение ресурсов ReplicatedVolume и DRBDResource, которые хранят общий секрет DRBD каждого тома, а также создание и удаление ресурсов DRBDResourceOperation и DRBDNodeOperation — операций обслуживания DRBD новой управляющей плоскости, например ForcePrimary, Invalidate, CreateNewUUID и UpdateDRBD."
+    ru.meta.deckhouse.io/description: "Чтение ресурсов ReplicatedVolume и DRBDResource, которые хранят общий секрет DRBD каждого тома, создание и удаление ресурсов DRBDResourceOperation и DRBDNodeOperation — операций обслуживания DRBD новой управляющей плоскости, например ForcePrimary, Invalidate, CreateNewUUID и UpdateDRBD, а также создание и удаление ресурсов ReplicatedNodeEviction, которые переносят все реплики томов с выводимого из эксплуатации узла."
     ru.meta.deckhouse.io/title: "Модуль sds-replicated-volume: операции DRBD и тома"
 rules:
 - apiGroups:
@@ -33,6 +33,13 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - storage.deckhouse.io
+  resources:
+  - replicatednodeevictions
+  verbs:
+  - create
+  - delete
 - apiGroups:
   - storage.deckhouse.io
   resources:

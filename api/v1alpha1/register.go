@@ -60,6 +60,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&DRBDNodeOperationList{},
 		&DRBDMapper{},
 		&DRBDMapperList{},
+		&ReplicatedNodeEviction{},
+		&ReplicatedNodeEvictionList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

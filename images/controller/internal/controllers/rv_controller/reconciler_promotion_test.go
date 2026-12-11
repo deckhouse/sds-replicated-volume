@@ -37,11 +37,11 @@ var _ = Describe("in-place TB layout convergence", func() {
 		cl := newClientBuilder(scheme).WithObjects(tb).Build()
 		Expect(cl.Get(ctx, client.ObjectKeyFromObject(tb), tb)).To(Succeed())
 		rec := NewReconciler(cl, scheme)
-		Expect(rec.reconcileLayoutConvergence(ctx, rv, &rvrs, nil).Error()).NotTo(HaveOccurred())
+		Expect(rec.reconcileLayoutConvergence(ctx, rv, &rvrs, nil, nil, nil).Error()).NotTo(HaveOccurred())
 		Expect(cl.Get(ctx, client.ObjectKeyFromObject(tb), tb)).To(Succeed())
 		Expect(tb.Spec.Type).To(Equal(v1alpha1.ReplicaTypeTieBreaker))
 		Expect(tb.Spec.NodeName).To(Equal("node-2"))
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 	})
 
@@ -50,7 +50,7 @@ var _ = Describe("in-place TB layout convergence", func() {
 		rv.Status.Configuration.GuaranteedMinimumDataRedundancy = 0
 		rvrs[2].Spec.Type = v1alpha1.ReplicaTypeDiskful
 		rvrs[2].Spec.LVMVolumeGroupName = "admitted-vg"
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 	})
@@ -61,11 +61,11 @@ var _ = Describe("in-place TB layout convergence", func() {
 		rvrs[2].Spec.LVMVolumeGroupName = "admitted-vg"
 		rv.Status.Datamesh.Members = rv.Status.Datamesh.Members[1:]
 		rvrs = rvrs[1:]
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.message).To(ContainSubstring("restoring the original diskful copies"))
 		pending := &v1alpha1.ReplicatedVolumeReplica{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-3"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{Type: v1alpha1.ReplicaTypeDiskful}}
-		action, _ = computeTargetLayoutAction(rv, append(rvrs, pending), nil)
+		action, _, _ = computeTargetLayoutAction(rv, append(rvrs, pending), nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone), "only one repair copy is created")
 	})
 
@@ -76,7 +76,7 @@ var _ = Describe("in-place TB layout convergence", func() {
 		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
 		cl := newClientBuilder(scheme).WithObjects(rvrs[0], rvrs[1], rvrs[2]).Build()
 		rec := NewReconciler(cl, scheme)
-		Expect(rec.reconcileLayoutConvergence(ctx, rv, &rvrs, nil).Error()).NotTo(HaveOccurred())
+		Expect(rec.reconcileLayoutConvergence(ctx, rv, &rvrs, nil, nil, nil).Error()).NotTo(HaveOccurred())
 		tb := &v1alpha1.ReplicatedVolumeReplica{}
 		Expect(cl.Get(ctx, client.ObjectKeyFromObject(rvrs[2]), tb)).To(Succeed())
 		Expect(tb.Spec.Type).To(Equal(v1alpha1.ReplicaTypeDiskful))
@@ -90,7 +90,7 @@ var _ = Describe("in-place TB layout convergence", func() {
 			rvrs[2].Spec.Type = v1alpha1.ReplicaTypeDiskful
 			pending := &v1alpha1.ReplicatedVolumeReplica{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-3"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{Type: v1alpha1.ReplicaTypeDiskful}}
 			mutate(rv, pending)
-			action, report := computeTargetLayoutAction(rv, append(rvrs, pending), nil)
+			action, report, _ := computeTargetLayoutAction(rv, append(rvrs, pending), nil, nil, nil)
 			Expect(action.kind).To(Equal(layoutActionNone))
 			Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		},
@@ -114,14 +114,14 @@ var _ = Describe("in-place TB layout convergence", func() {
 			Type: v1alpha1.ReplicatedVolumeReplicaCondScheduledType, Status: metav1.ConditionFalse,
 			Reason: v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed, Message: "no free capacity on node-2",
 		})
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("no free capacity on node-2"))
 		tb.Status.Conditions[1].Status = metav1.ConditionUnknown
 		tb.Status.Conditions[1].Reason = v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForResyncSlot
 		tb.Status.Conditions[1].Message = "sender is full"
-		_, report = computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ = computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(ContainSubstring("waiting for a free resync slot"))
 	})

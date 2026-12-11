@@ -640,3 +640,32 @@ var _ = Describe("mapAgentPodToRSP", func() {
 		Expect(requests).To(BeEmpty())
 	})
 })
+
+var _ = Describe("mapRNEToRSP", func() {
+	It("enqueues only pools already containing the request's node", func(ctx SpecContext) {
+		scheme := runtime.NewScheme()
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		poolA := &v1alpha1.ReplicatedStoragePool{
+			ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
+			Status: v1alpha1.ReplicatedStoragePoolStatus{EligibleNodes: []v1alpha1.ReplicatedStoragePoolEligibleNode{
+				{NodeName: "node-1"},
+			}},
+		}
+		poolB := poolA.DeepCopy()
+		poolB.Name = "pool-b"
+		other := poolA.DeepCopy()
+		other.Name = "pool-other"
+		other.Status.EligibleNodes[0].NodeName = "node-2"
+		empty := &v1alpha1.ReplicatedStoragePool{ObjectMeta: metav1.ObjectMeta{Name: "empty"}}
+		cl := testhelpers.WithRSPByEligibleNodeNameIndex(fake.NewClientBuilder().
+			WithScheme(scheme).WithObjects(poolA, poolB, other, empty)).Build()
+		mapFunc := mapRNEToRSP(cl)
+		rne := &v1alpha1.ReplicatedNodeEviction{
+			Spec: v1alpha1.ReplicatedNodeEvictionSpec{NodeName: "node-1"},
+		}
+		Expect(requestNames(mapFunc(ctx, rne))).To(ConsistOf("pool-a", "pool-b"))
+		rne.Spec.NodeName = "outside"
+		Expect(mapFunc(ctx, rne)).To(BeEmpty())
+		Expect(mapFunc(ctx, &corev1.Node{})).To(BeEmpty())
+	})
+})

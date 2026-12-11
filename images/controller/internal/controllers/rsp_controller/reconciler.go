@@ -190,7 +190,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return rf.Failf(err, "listing agent Pods").ToCtrl()
 	}
 
-	eligibleNodes, worldStateExpiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, time.Now())
+	actualEvictingNodeNames, err := r.getEvictingNodeNames(rf.Ctx())
+	if err != nil {
+		return rf.Failf(err, "listing ReplicatedNodeEvictions").ToCtrl()
+	}
+
+	eligibleNodes, worldStateExpiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, actualEvictingNodeNames, time.Now())
 	var actualNetworks sdn.SystemNetworkList
 	var actualNodeNetworks sdn.NodeNetworkStatusList
 	if r.sdnEnabled && hasSDNNetworks(rsp) {
@@ -337,6 +342,7 @@ func computeActualEligibleNodes(
 	lvgs map[string]lvgView,
 	nodes []nodeView,
 	agentReadyByNode map[string]bool,
+	evictingNodeNames map[string]struct{},
 	now time.Time,
 ) (eligibleNodes []v1alpha1.ReplicatedStoragePoolEligibleNode, worldStateExpiresAt *time.Time) {
 	// Build LVG lookup by node name.
@@ -368,12 +374,15 @@ func computeActualEligibleNodes(
 		// Get LVGs for this node (may be empty for client-only/tiebreaker nodes).
 		nodeLVGs := lvgByNode[node.name]
 
+		_, evicting := evictingNodeNames[node.name]
+
 		// Build eligible node entry.
 		eligibleNode := v1alpha1.ReplicatedStoragePoolEligibleNode{
 			NodeName:        node.name,
 			ZoneName:        node.zoneName,
 			NodeReady:       nodeReady,
 			Unschedulable:   node.unschedulable,
+			Evicting:        evicting,
 			LVMVolumeGroups: nodeLVGs,
 			AgentReady:      agentReadyByNode[node.name],
 		}
@@ -487,6 +496,7 @@ func areEligibleNodesEqual(a, b []v1alpha1.ReplicatedStoragePoolEligibleNode) bo
 			a[i].ZoneName != b[i].ZoneName ||
 			a[i].NodeReady != b[i].NodeReady ||
 			a[i].Unschedulable != b[i].Unschedulable ||
+			a[i].Evicting != b[i].Evicting ||
 			a[i].AgentReady != b[i].AgentReady {
 			return false
 		}
@@ -683,6 +693,23 @@ func (r *Reconciler) patchRSPStatus(
 		conditions.RecordTransition(r.recorder, rsp, prev, *cur)
 	}
 	return nil
+}
+
+// --- ReplicatedNodeEviction (RNE) ---
+
+// getEvictingNodeNames returns the set of nodes referenced by non-deleting eviction requests.
+func (r *Reconciler) getEvictingNodeNames(ctx context.Context) (map[string]struct{}, error) {
+	var rnes v1alpha1.ReplicatedNodeEvictionList
+	if err := r.cl.List(ctx, &rnes, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, err
+	}
+	names := make(map[string]struct{}, len(rnes.Items))
+	for i := range rnes.Items {
+		if rnes.Items[i].DeletionTimestamp.IsZero() {
+			names[rnes.Items[i].Spec.NodeName] = struct{}{}
+		}
+	}
+	return names, nil
 }
 
 // --- LVMVolumeGroup (LVG) ---

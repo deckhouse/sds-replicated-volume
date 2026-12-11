@@ -19,6 +19,7 @@ package indexes
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -28,6 +29,9 @@ import (
 )
 
 const (
+	// IndexFieldRVByEvictionMoveNodeName lists volumes with a persisted move off a node.
+	IndexFieldRVByEvictionMoveNodeName = "status.evictionMoves.nodeName"
+
 	// IndexFieldRVByReplicatedStorageClassName is used to quickly list
 	// ReplicatedVolume objects referencing a specific RSC.
 	IndexFieldRVByReplicatedStorageClassName = "spec.replicatedStorageClassName"
@@ -123,4 +127,30 @@ func ExtractRVResyncClaimCandidacy(obj client.Object) []string {
 		return nil
 	}
 	return []string{IndexValueResyncClaimCandidate}
+}
+
+// RegisterRVByEvictionMoveNodeName registers the index used for cancellation cleanup.
+func RegisterRVByEvictionMoveNodeName(mgr manager.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.ReplicatedVolume{},
+		IndexFieldRVByEvictionMoveNodeName, ExtractRVEvictionMoveNodeNames); err != nil {
+		return fmt.Errorf("index ReplicatedVolume by status.evictionMoves.nodeName: %w", err)
+	}
+	return nil
+}
+
+// ExtractRVEvictionMoveNodeNames returns unique non-empty marker nodes in stable order.
+// Exported so fake clients use the same extractor as the manager.
+func ExtractRVEvictionMoveNodeNames(obj client.Object) []string {
+	rv, ok := obj.(*v1alpha1.ReplicatedVolume)
+	if !ok || rv == nil {
+		return nil
+	}
+	names := make([]string, 0, len(rv.Status.EvictionMoves))
+	for _, move := range rv.Status.EvictionMoves {
+		if move.NodeName != "" {
+			names = append(names, move.NodeName)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }

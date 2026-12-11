@@ -1031,7 +1031,7 @@ var _ = Describe("ensureVolumeSummaryAndConditions", func() {
 		Expect(nodesCond).NotTo(BeNil())
 		Expect(nodesCond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(nodesCond.Reason).To(Equal(v1alpha1.ReplicatedStorageClassCondVolumesSatisfyEligibleNodesReasonManualConflictResolution))
-		Expect(nodesCond.Message).To(Equal("2 volume(s) have replicas on non-eligible nodes; resolution strategy is Manual"))
+		Expect(nodesCond.Message).To(Equal("2 volume(s) have unresolved replica placement; resolution strategy is Manual"))
 	})
 
 	It("sets VolumesSatisfyEligibleNodes to True when InConflictWithEligibleNodes == 0", func() {

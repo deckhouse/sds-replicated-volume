@@ -12,6 +12,7 @@ rules:
   - drbdnodeoperations
   - drbdresourceoperations
   - drbdresources
+  - replicatednodeevictions
   - replicatedstorageclasses
   - replicatedstoragepools
   - replicatedvolumeattachments

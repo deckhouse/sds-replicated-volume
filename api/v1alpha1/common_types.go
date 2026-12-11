@@ -48,3 +48,25 @@ const (
 )
 
 func (m MaintenanceMode) String() string { return string(m) }
+
+// EvictionBlockReason enumerates why a replica on an evicted node cannot move right now.
+type EvictionBlockReason string
+
+const (
+	// EvictionBlockReasonNoEligibleNode means no node can take the replacement.
+	EvictionBlockReasonNoEligibleNode EvictionBlockReason = "NoEligibleNode"
+	// EvictionBlockReasonWaitingForResyncSlot means the replacement waits for a free resync slot.
+	EvictionBlockReasonWaitingForResyncSlot EvictionBlockReason = "WaitingForResyncSlot"
+	// EvictionBlockReasonWaitingForPodToLeave means a pod of a volumeAccess=Local volume still runs
+	// on the node.
+	EvictionBlockReasonWaitingForPodToLeave EvictionBlockReason = "WaitingForPodToLeave"
+	// EvictionBlockReasonUnderMaintenance means the volume is paused with spec.maintenance.
+	EvictionBlockReasonUnderMaintenance EvictionBlockReason = "UnderMaintenance"
+	// EvictionBlockReasonGuardBlocked means the volume does not allow the membership change yet.
+	EvictionBlockReasonGuardBlocked EvictionBlockReason = "GuardBlocked"
+	// EvictionBlockReasonHandedOffToEvacuation means the node is unavailable and evacuation takes
+	// the volume over.
+	EvictionBlockReasonHandedOffToEvacuation EvictionBlockReason = "HandedOffToEvacuation"
+)
+
+func (r EvictionBlockReason) String() string { return string(r) }

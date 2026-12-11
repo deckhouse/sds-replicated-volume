@@ -359,6 +359,10 @@ Configuration variables for `replicas_manager.sh`:
 
 ## How to evict DRBD resources from a node?
 
+{{< alert level="warning" >}}
+The `evict.sh` script works only with the LINSTOR control plane. With the new control plane, follow [How do I take a node with DRBD replicas out of the cluster?](#how-do-i-take-a-node-with-drbd-replicas-out-of-the-cluster).
+{{< /alert >}}
+
 Eviction of DRBD resources from a node is performed using the `evict.sh` script. It can operate in two modes:
 
 - **Node Deletion Mode** – in this mode, the following actions are executed:
@@ -453,13 +457,13 @@ The script supports the following parameters:
 
 ## How do I take a node with DRBD replicas out of the cluster?
 
-The module keeps the replicas of a volume on the disks of the cluster nodes. A replica on a node that leaves the cluster is not moved to another node, and its data is lost when the server of the node is reinstalled, when its disks are wiped or reused, and when the virtual machine of the node is deleted with its disks. A volume whose only up-to-date replica is on that node, including every volume of a ReplicatedStorageClass with `replication: None` placed there, loses its data.
+The module keeps the replicas of a volume on the disks of the cluster nodes. If you take a node out of the cluster without first moving its replicas, their data is lost when the server of the node is reinstalled, when its disks are wiped or reused, and when the virtual machine of the node is deleted with its disks. A volume whose only up-to-date replica is on that node, including every volume of a ReplicatedStorageClass with `replication: None` placed there, loses its data.
 
 Draining and rebooting a node keep the data, as described in [How to properly reboot a node with DRBD resources](#how-to-properly-reboot-a-node-with-drbd-resources).
 
-Take nodes out of the cluster one at a time, including master nodes, and move the replicas off each node first:
+Before taking a node out of the cluster, move its replicas to other nodes:
 
-- With the LINSTOR control plane, list the resources of the node:
+- With the LINSTOR control plane, take nodes out one at a time, including master nodes. List the resources of the node:
 
   ```shell
   d8 k -n d8-sds-replicated-volume exec -t deploy/linstor-controller -- linstor resource list --nodes <node-name>
@@ -467,20 +471,186 @@ Take nodes out of the cluster one at a time, including master nodes, and move th
 
   Move them to other nodes with the `evict.sh` script, as described in [How to evict DRBD resources from a node?](#how-to-evict-drbd-resources-from-a-node). In the `--delete-node` mode the script also removes the node from LINSTOR and Kubernetes; in the `--delete-resources-only` mode the node stays in the cluster. Wait until the new replicas are synchronized before you take the next node out.
 
-- With the new control plane, deleting the Node object makes the module remove the replicas of that node from the volumes and create new ones on other nodes from the remaining up-to-date replicas. Before you take a node out, check that each volume with a replica on the node has an up-to-date `Diskful` replica on another node:
-
-  ```shell
-  d8 k get rvr -o json | jq -r --arg node <node-name> '.items as $all | $all[] | select(.spec.nodeName == $node) | .spec.replicatedVolumeName as $rv | [$rv, ([$all[] | select(.spec.replicatedVolumeName == $rv and .spec.nodeName != $node and .spec.type == "Diskful" and any(.status.conditions[]?; .type == "BackingVolumeUpToDate" and .status == "True"))] | length)] | @tsv'
-  ```
-
-  The command prints the volumes of the node and the number of their up-to-date `Diskful` replicas on other nodes. A volume with `0` loses its data together with the node.
+- With the new control plane, create an `rne` request and follow the [steps below](#how-do-i-take-a-live-node-out-with-rne). Several nodes can be evicted at the same time.
 
 Then take the node out of the cluster as described in [How do I take a node with volume data out of the cluster?](/modules/node-manager/faq.html#how-do-i-take-a-node-with-volume-data-out-of-the-cluster) in the `node-manager` documentation.
+
+### What does `rne` do in the new control plane?
+
+ReplicatedNodeEviction (short name `rne`) is a cluster-scoped request to permanently remove a live node. Use it only when the node is leaving for good. For a reboot, follow [the reboot procedure](#how-to-properly-reboot-a-node-with-drbd-resources).
+
+The object name must match `spec.nodeName`, so there is one request per node; `spec.nodeName` cannot be changed. Creating and deleting requests requires the `ClusterAdmin` access level in `user-authz` or, in the new role model, the storage subsystem superadministrator role. All module roles starting with `User` can read requests.
+
+While the request exists:
+
+- The node receives no new data or voting replicas (`Diskful`, `ShadowDiskful`, `TieBreaker`). `Access` replicas for pods are placed as usual. The module does not cordon or uncordon the node and does not evict pods.
+- Each data or voting replica is replaced on another node. A data replica leaves only after its replacement is `UpToDate`, including for volumes with a single replica; a `TieBreaker` leaves only after its replacement is ready. Within a volume, `Diskful` replicas move first, then `TieBreaker` replicas.
+- Replacement synchronization uses the shared resync limiter, with four slots per node and lower priority than recovery of degraded volumes. There is no separate limit on the number of concurrent node evictions.
+- If a pod on the node uses the volume, the module first prepares the replacement, then turns the local replica into a diskless `Access` replica. The pod continues working over the network until drain moves it away. With `volumeAccess: Local` in ReplicatedStorageClass (RSC), the local copy stays until the pod leaves: the request reports `WaitingForPodToLeave` with the pod name, and drain is needed to finish eviction.
+- Volume layout changes, configuration rollout and `spec.maintenance` do not cancel eviction. The volume waits, and the wait is reported as a blockage.
+
+Known limitation: if a `TieBreaker` replica on the node was already being turned into a `Diskful` replica in place before the request was created, for example when a volume grows from two to three data copies, and storage for it has already been allocated, that conversion is not cancelled. If the conversion has already started, it finishes: the replica becomes `Diskful` on the node being evicted and then moves like any other data replica, which costs one extra synchronization. If it has not started yet, the module refuses to start it on a node under eviction, and the volume waits with `GuardBlocked`. To unblock such a volume, delete the request, wait until the conversion finishes, and create the request again.
+
+### How do I take a live node out with `rne`?
+
+1. Save the request manifest as `rne.yaml`, replacing `<node-name>` in both places:
+
+   ```yaml
+   apiVersion: storage.deckhouse.io/v1alpha1
+   kind: ReplicatedNodeEviction
+   metadata:
+     name: <node-name>
+   spec:
+     nodeName: <node-name>
+   ```
+
+   Create the request:
+
+   ```shell
+   d8 k apply -f rne.yaml
+   ```
+
+1. Wait for `Completed`. The output shows the `NODE`, `PHASE`, `REMAINING`, `BLOCKED` and `AGE` columns:
+
+   ```shell
+   d8 k get rne <node-name>
+   d8 k wait --for=jsonpath='{.status.phase}'=Completed rne/<node-name> --timeout=24h
+   ```
+
+   `Completed` means that no data or voting replicas remain on the node: their ReplicatedVolumeReplica (RVR) objects and backing LVMLogicalVolume (LLV) objects have been deleted. Diskless `Access` replicas of running pods do not prevent completion.
+
+   {{< alert level="warning" >}}
+   If the request reports `WaitingForPodToLeave`, drain the node to move pods using `volumeAccess: Local` away, then wait for `Completed`. These pods keep their local copies on the node until they leave.
+   {{< /alert >}}
+
+1. Drain the node and take it out of the cluster following [How do I take a node with volume data out of the cluster?](/modules/node-manager/faq.html#how-do-i-take-a-node-with-volume-data-out-of-the-cluster) in the `node-manager` documentation.
+
+1. After the node has been removed, delete the request:
+
+   ```shell
+   d8 k delete rne <node-name>
+   ```
+
+   {{< alert level="warning" >}}
+   Keep the request until the node has been removed. Deleting it allows new replicas to be placed on the node again. A `Completed` request does not disappear automatically.
+   {{< /alert >}}
+
+### How do I read the eviction status?
+
+`status.phase` is `Pending` before the request is processed, `InProgress` while eviction or backing volume cleanup is underway, and `Completed` when both are finished. Inspect the full status with:
+
+```shell
+d8 k get rne <node-name> -o yaml
+```
+
+The counters in `status.replicas` describe data and voting replicas on the node:
+
+| Field | Meaning |
+| --- | --- |
+| `initial` | Number of replicas when eviction started; does not change afterwards. |
+| `remaining` | All replicas still on the node, including those being deleted. |
+| `inProgress` | Replicas moving now. |
+| `blocked` | Replicas whose moves are blocked. |
+
+`inProgress` and `blocked` are disjoint parts of `remaining`; do not add them to it. `status.volumes.remaining` counts distinct volumes with replicas still on the node. An `Access` replica still counts while its backing volume is being removed.
+
+`status.blockedVolumes` lists at most ten volumes, with `volume`, `replica`, `reason` and `message` for each. `replica` names the RVR on the node being evicted. The `BLOCKED` column and `status.replicas.blocked` count all blocked replicas, including those beyond the ten displayed volumes:
+
+```shell
+d8 k get rne <node-name> -o jsonpath='{range .status.blockedVolumes[*]}{.volume}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
+d8 k get rne <node-name> -o jsonpath='{range .status.conditions[?(@.type=="Blocked")]}{.status}/{.reason}: {.message}{"\n"}{end}'
+d8 k get rne <node-name> -o jsonpath='{range .status.conditions[?(@.type=="Completed")]}{.status}/{.reason}: {.message}{"\n"}{end}'
+```
+
+The `Completed` condition is `True` with reason `NodeEvicted` when cleanup has finished; otherwise it is `False` with reason `InProgress`. The `Blocked` condition is `True` when a move is blocked, with the common reason or `Multiple` for different reasons. With no blockages it is `False` with reason `NotBlocked`; handoff to evacuation is a separate case [described below](#why-is-eviction-blocked).
+
+Request events are recorded in the `default` namespace: Normal `EvictionStarted` and `EvictionCompleted`, and Warning `VolumeBlocked`:
+
+```shell
+d8 k get events.events.k8s.io -n default --field-selector regarding.kind=ReplicatedNodeEviction,regarding.name=<node-name>
+```
+
+For a particular ReplicatedVolume (RV), inspect its `SatisfyEligibleNodes` condition:
+
+```shell
+d8 k get rv <volume> -o jsonpath='{range .status.conditions[?(@.type=="SatisfyEligibleNodes")]}{.status}/{.reason}: {.message}{"\n"}{end}'
+```
+
+During planned eviction, the reasons `EvictionInProgress` and `EvictionBlocked` describe progress and blockages. The message names the replica, node, replacement and current progress or wait.
+
+### Why is eviction blocked?
+
+Use the `reason` and `message` in `status.blockedVolumes`:
+
+| Reason | Meaning and action |
+| --- | --- |
+| `NoEligibleNode` | The scheduler could not place the replacement; the message contains its summary. Free space or add an eligible node to the pool. For example, a volume with three replicas in a pool of three nodes needs a fourth eligible node before one of the three can be evicted. |
+| `WaitingForResyncSlot` | The replacement is waiting for a resync slot. Normally, wait. With many volumes this is an ordinary queue, and `BLOCKED` may stay above zero for hours. |
+| `WaitingForPodToLeave` | With `volumeAccess: Local`, a pod on the node keeps the local copy. Drain the node to move the pod away. |
+| `UnderMaintenance` | The volume is paused with `spec.maintenance`. Clear the pause to let the replica move. |
+| `GuardBlocked` | A datamesh safety check does not allow the transition, another layout change must finish first, or the node is outside the pool without an evacuation handoff. Inspect the message and the volume's `SatisfyEligibleNodes` condition. For exclusion without evacuation, return the node to the pool or resolve the conflict manually. |
+| `HandedOffToEvacuation` | RV has handed this replica to evacuation: the node is outside the pool, its Node object is absent or it has stayed NotReady beyond grace, and the RSC uses `RollingRepair`. The entry also covers an evacuated replica whose RVR cleanup is pending. Inspect the volume's `SatisfyEligibleNodes` condition and the `D8ReplicatedVolumeNotResilient` / `D8ReplicatedVolumeLayoutDegraded` alerts if evacuation stalls. See [the handoff conditions](#what-if-the-node-fails-during-eviction). |
+
+Confirmed handoffs are copied from the matching replica's entry in `rv.status.evictionBlockers`. They remain in `blockedVolumes`, `replicas.blocked` and `BLOCKED`, but do not make the `Blocked` condition `True`: evacuation owns their progress. If all entries are `HandedOffToEvacuation`, the condition is `False` with reason `HandedOffToEvacuation`, and the eviction blockage alert does not fire. Pool exclusion without a handoff is an ordinary blockage: it makes `Blocked=True` and can trigger the alert. Once any volume is handed off, the request's `status.reason` becomes `HandedOffToEvacuation` and stays that way, including after completion; exclusion alone does not set it.
+
+The `D8ReplicatedNodeEvictionBlocked` alert fires when a node has a blockage and no replica move in progress for 30 minutes. Check the [reasons above](#why-is-eviction-blocked) to decide what to do.
+
+### How do I cancel eviction?
+
+Delete the request:
+
+```shell
+d8 k delete rne <node-name>
+```
+
+New moves stop, and the node becomes available for replica placement again. Completed moves stay completed; there is no move back. A move in progress stops being treated as an eviction: ordinary volume reconciliation removes the surplus copy, which may be the copy on the node that was being evicted. The volume controller clears move records once it observes that the request is deleting or absent, including records written concurrently with cancellation. A stale pool eviction flag cannot restart the move without a live request.
+
+What happens to a replacement replica depends on how far it got:
+
+- It has not joined the volume yet: it could not be placed (`NoEligibleNode`), waits for a synchronization slot, or is placed but not connected. The controller deletes it. This keeps a cancelled eviction of a node with many volumes from leaving a replica stuck in `SchedulingFailed` for each of them.
+- It has joined and is still synchronizing: ordinary volume reconciliation removes it first as the surplus copy that is not `UpToDate`, so synchronization stops.
+- It is already `UpToDate`: ordinary volume reconciliation removes one surplus copy, as described above.
+
+The controller recognizes a replacement by the `sds-replicated-volume.deckhouse.io/eviction-replacement-for-node` annotation, which holds the evicted node's name. If the volume is under maintenance (`spec.maintenance`), the replacement is deleted after maintenance ends. The volume's data is preserved.
+
+The request does not disappear immediately: the controller first clears the volumes' records of these moves. The status disappears with the object; its events remain.
+
+### What if the node fails during eviction?
+
+If the node is outside its ReplicatedStoragePool (RSP) and stays NotReady longer than `spec.eligibleNodesPolicy.notReadyGracePeriod`, or its Node object is absent, volumes whose RSC uses `eligibleNodesConflictResolutionStrategy.type: RollingRepair` (the default) can enter automatic evacuation. RV reports the affected replicas as `HandedOffToEvacuation`, and RNE copies that report. Evacuation removes the failed node's replica from the volume when safety guards allow it and restores the layout on other nodes; a replacement already created for eviction is kept and counts toward that layout. A handoff remains visible for a replica in `status.evacuatedReplicas` while its RVR still exists, even after it has left datamesh.
+
+With `Manual`, without an RSC, or for a Ready node or one still within grace that no longer matches the pool (for example, after a label change), automatic evacuation does not take over. Without an RV handoff, RNE reports an ordinary blockage, using the RV's specific reason or `GuardBlocked`, with `Blocked=True`; it does not set `status.reason`. The eviction blockage alert can fire under its usual conditions. Inspect the message and `SatisfyEligibleNodes`, then return the node to the pool so eviction can continue or resolve the conflict manually. Switching to `Manual` or recovering the node after a replica has already been evacuated does not undo its cleanup.
+
+For a volume with a single replica whose replacement has not finished synchronizing, the only up-to-date copy is on the failed node. Evacuation keeps that copy and waits for the node; the replacement stays and can finish synchronizing when the node returns.
+
+### How do I remove a failed node that will not return?
+
+With the new control plane, a node that has already failed and will not return does not need an `rne` request. Delete its Node object: the module treats replicas on a node without that object as lost, removes them from volumes and creates replacements from the remaining up-to-date replicas through evacuation, subject to the [conditions above](#what-if-the-node-fails-during-eviction).
+
+Before deleting the Node object, check that each volume with a replica on the node has an up-to-date `Diskful` replica on another node:
+
+```shell
+d8 k get rvr -o json | jq -r --arg node <node-name> '.items as $all | $all[] | select(.spec.nodeName == $node) | .spec.replicatedVolumeName as $rv | [$rv, ([$all[] | select(.spec.replicatedVolumeName == $rv and .spec.nodeName != $node and .spec.type == "Diskful" and any(.status.conditions[]?; .type == "BackingVolumeUpToDate" and .status == "True"))] | length)] | @tsv'
+```
+
+The command prints the volumes of the node and the number of their up-to-date `Diskful` replicas on other nodes. A volume with `0` loses its data together with the node.
+
+```shell
+d8 k delete node <node-name>
+```
+
+### Why does `rne` stay `InProgress` with `REMAINING` 0 after evacuation?
+
+This is a known limitation when the node has not returned. Its replicas have left the volumes, but the backing LVMLogicalVolume objects remain `Terminating`: `sds-node-configurator` deletes the LVs on the node itself. If the node comes back, they are deleted and the request becomes `Completed`. The request stays `InProgress` with `REMAINING` 0, and `Completed=False` lists the remaining logical volumes with a message like `waiting for deletion of N backing volume(s)`.
+
+If the node will not return, delete its Node object. The `sds-node-configurator` controller releases its finalizer on the deleted node's resources after `missingNodeGracePeriodMinutes` (10 minutes by default); the logical volume objects then disappear and the request becomes `Completed`. For details and manual cleanup, see [A node was deleted from the cluster. What happens to its resources, and how do I clean them up?](/modules/sds-node-configurator/faq.html#a-node-was-deleted-from-the-cluster-what-happens-to-its-resources-and-how-do-i-clean-them-up).
+
+You can also delete the `rne` request with the cancellation command above: the node's data replicas have already left the volumes, and cancellation does not undo that.
 
 ## How do I clean a node of DRBD and module volumes when the cluster is unavailable?
 
 {{< alert level="danger" >}}
-The procedure destroys the data of the module's volumes on the node. Use it only for a node that has left the cluster for good or for a cluster that no longer exists. If the cluster is working, evict the resources with `evict.sh` instead, see [How do I evict DRBD resources from a node?](#how-to-evict-drbd-resources-from-a-node).
+The procedure destroys the data of the module's volumes on the node. Use it only for a node that has left the cluster for good or for a cluster that no longer exists. If the cluster is working, first move the replicas off the node, see [How do I take a node with DRBD replicas out of the cluster?](#how-do-i-take-a-node-with-drbd-replicas-out-of-the-cluster).
 {{< /alert >}}
 
 The `cleanup_static_node.sh` script of the `node-manager` module does not know about DRBD or LVM: after it runs, the `drbd` kernel module stays loaded, its configuration files stay in `/etc`, and the logical volumes of the module stay in the volume groups. The `srv-node-cleanup.sh` script below removes these leftovers on a node without a running cluster. It works for both control planes of the module (LINSTOR and the new one) and needs nothing but the tools that are installed on the node (`lvm2`, `kmod`, `awk`; `drbdsetup` if DRBD resources are up).

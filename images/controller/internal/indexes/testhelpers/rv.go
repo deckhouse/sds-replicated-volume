@@ -65,3 +65,9 @@ func WithRVByResyncClaimCandidacyIndex(b *fake.ClientBuilder) *fake.ClientBuilde
 	return b.WithIndex(&v1alpha1.ReplicatedVolume{}, indexes.IndexFieldRVByResyncClaimCandidacy,
 		indexes.ExtractRVResyncClaimCandidacy)
 }
+
+// WithRVByEvictionMoveNodeNameIndex registers the production marker-node extractor on a fake client.
+func WithRVByEvictionMoveNodeNameIndex(b *fake.ClientBuilder) *fake.ClientBuilder {
+	return b.WithIndex(&v1alpha1.ReplicatedVolume{}, indexes.IndexFieldRVByEvictionMoveNodeName,
+		indexes.ExtractRVEvictionMoveNodeNames)
+}

@@ -1439,6 +1439,79 @@ var _ = Describe("Reconciler", func() {
 	//
 
 	Describe("Node and LVG Readiness", func() {
+		DescribeTable("places replicas away from an evicting node for Manual volumes", func(replicaType v1alpha1.ReplicaType) {
+			rv := newRV(defaultConfig())
+			rv.Spec.ReplicatedStorageClassName = ""
+			rv.Spec.ConfigurationMode = v1alpha1.ReplicatedVolumeConfigurationModeManual
+			rv.Spec.ManualConfiguration = defaultConfig()
+			node := makeNode("node-a", "zone-a", makeLVG("vg-a", true))
+			node.Evicting = true
+			rsp := newRSP(v1alpha1.ReplicatedStoragePoolTypeLVM,
+				[]v1alpha1.ReplicatedStoragePoolEligibleNode{
+					node, makeNode("node-b", "zone-a", makeLVG("vg-b", true)),
+				})
+			rvr := newRVR(0, replicaType)
+			cl := newClientBuilder(scheme).WithObjects(rv, rsp, rvr).
+				WithStatusSubresource(rvr, rsp).Build()
+			rec := NewReconciler(cl, logr.Discard(), scheme, &reconcilerMockExtender{})
+
+			_, err := reconcileRV(ctx, rec)
+			Expect(err).NotTo(HaveOccurred())
+			expectNodeName(ctx, cl, rvr, "node-b")
+			expectScheduledCondition(ctx, cl, rvr, metav1.ConditionTrue,
+				v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonScheduled)
+		},
+			Entry("Diskful", v1alpha1.ReplicaTypeDiskful),
+			Entry("TieBreaker", v1alpha1.ReplicaTypeTieBreaker),
+		)
+
+		It("leaves Access on an evicting node without a Scheduled condition", func() {
+			rv := newRV(defaultConfig())
+			node := makeNode("node-a", "zone-a")
+			node.Evicting = true
+			rsp := newRSP(v1alpha1.ReplicatedStoragePoolTypeLVM,
+				[]v1alpha1.ReplicatedStoragePoolEligibleNode{node})
+			rvr := newRVR(0, v1alpha1.ReplicaTypeAccess)
+			rvr.Spec.NodeName = "node-a"
+			cl := newClientBuilder(scheme).WithObjects(rv, rsp, rvr).
+				WithStatusSubresource(rvr).Build()
+			rec := NewReconciler(cl, logr.Discard(), scheme, &reconcilerMockExtender{})
+
+			_, err := reconcileRV(ctx, rec)
+			Expect(err).NotTo(HaveOccurred())
+			updated := getUpdatedRVR(ctx, cl, rvr)
+			Expect(updated.Spec.NodeName).To(Equal("node-a"))
+			Expect(obju.GetStatusCondition(updated, v1alpha1.ReplicatedVolumeReplicaCondScheduledType)).To(BeNil())
+		})
+
+		DescribeTable("reports node evicting when no placement is available", func(replicaType v1alpha1.ReplicaType, assignedNode string) {
+			rv := newRV(defaultConfig())
+			node := makeNode("node-evicting", "zone-a", makeLVG("vg-a", true))
+			node.Evicting = true
+			rsp := newRSP(v1alpha1.ReplicatedStoragePoolTypeLVM,
+				[]v1alpha1.ReplicatedStoragePoolEligibleNode{node})
+			rvr := newRVR(0, replicaType)
+			rvr.Spec.NodeName = assignedNode
+			cl := newClientBuilder(scheme).WithObjects(rv, rsp, rvr).
+				WithStatusSubresource(rvr).Build()
+			rec := NewReconciler(cl, logr.Discard(), scheme, &reconcilerMockExtender{})
+
+			_, err := reconcileRV(ctx, rec)
+			Expect(err).NotTo(HaveOccurred())
+			updated := getUpdatedRVR(ctx, cl, rvr)
+			Expect(updated.Spec.NodeName).To(Equal(assignedNode))
+			Expect(updated.Spec.LVMVolumeGroupName).To(BeEmpty())
+			cond := obju.GetStatusCondition(updated, v1alpha1.ReplicatedVolumeReplicaCondScheduledType)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed))
+			Expect(cond.Message).To(ContainSubstring("excluded: node evicting"))
+		},
+			Entry("Diskful", v1alpha1.ReplicaTypeDiskful, ""),
+			Entry("TieBreaker", v1alpha1.ReplicaTypeTieBreaker, ""),
+			Entry("Diskful with node but without LVG", v1alpha1.ReplicaTypeDiskful, "node-evicting"),
+		)
+
 		It("NodeReady=false → node is skipped", func() {
 			rv := newRV(defaultConfig())
 			notReady := makeNode("node-bad", "zone-a", makeLVG("vg-bad", true))

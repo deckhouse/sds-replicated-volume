@@ -40,3 +40,8 @@ func WithLLVByRVROwnerIndex(b *fake.ClientBuilder) *fake.ClientBuilder {
 		return []string{ownerRef.Name}
 	})
 }
+
+// WithLLVByReplicatedVolumeNodeNameIndex registers the backing-volume node index on a fake client.
+func WithLLVByReplicatedVolumeNodeNameIndex(b *fake.ClientBuilder) *fake.ClientBuilder {
+	return b.WithIndex(&snc.LVMLogicalVolume{}, indexes.IndexFieldLLVByReplicatedVolumeNodeName, indexes.ExtractLLVReplicatedVolumeNodeName)
+}

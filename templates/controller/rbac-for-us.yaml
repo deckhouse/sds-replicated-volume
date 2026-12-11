@@ -25,6 +25,7 @@ rules:
       - replicatedstorageclasses
       - replicatedvolumes
       - replicatedvolumeattachments
+      - replicatednodeevictions
     verbs: ["get", "list", "watch", "patch"]
 
   # --- storage.deckhouse.io: full lifecycle (create, patch, delete) ---
@@ -63,6 +64,7 @@ rules:
       - replicatedvolumes/status
       - replicatedvolumereplicas/status
       - replicatedvolumeattachments/status
+      - replicatednodeevictions/status
     verbs: ["patch"]
 
   # --- storage.deckhouse.io: sensitive subresources ---
@@ -78,6 +80,14 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get"]
+
+  # Name workload pods in ReplicatedNodeEviction WaitingForPodToLeave (uncached reads).
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
 
   # --- Nodes: read + patch labels ---
   - apiGroups: [""]
@@ -144,8 +154,8 @@ roleRef:
 
 ---
 {{- /*
-  The controller records Events on ReplicatedStorageClass and
-  ReplicatedStoragePool through events.k8s.io/v1. Both kinds are cluster-scoped,
+  The controller records Events on ReplicatedStorageClass, ReplicatedStoragePool
+  and ReplicatedNodeEviction through events.k8s.io/v1. These kinds are cluster-scoped,
   and the Event of a cluster-scoped object is created in the default namespace:
   client-go creates it there and patches it on a repeat. The core "events" rule
   above covers only the module namespace and the core API group, where leader

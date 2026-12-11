@@ -115,6 +115,7 @@ func newTieBreakerEvacuationFixture() evacuationFixture {
 
 func (f evacuationFixture) start() *Reconciler {
 	objects := []client.Object{f.rv, f.rsp}
+	objects = append(objects, f.evictionRequests()...)
 	if f.rsc != nil {
 		objects = append(objects, f.rsc)
 	}
@@ -258,7 +259,7 @@ var _ = Describe("Root Reconcile evacuation", func() {
 			f.rsc.Spec.EligibleNodesConflictResolutionStrategy = &v1alpha1.ReplicatedStorageClassEligibleNodesConflictResolutionStrategy{Type: v1alpha1.EligibleNodesConflictResolutionManual}
 			Expect(rec.cl.Update(ctx, f.rsc)).To(Succeed())
 		}
-		// Deletion changes resourceVersion: finalizer cleanup may first requeue on conflict.
+		// Deletion changes resourceVersion: finalizer cleanup skips the conflict and retries on the next pass.
 		for range 2 {
 			updated, _ = f.run(ctx, rec)
 			Expect(updated.Status.Datamesh.FindMemberByName(old.Name)).To(BeNil())
@@ -484,6 +485,11 @@ var _ = Describe("Root Reconcile evacuation", func() {
 	DescribeTable("derives evacuation from Node grace, eligibility and strategy", func(ctx SpecContext, change func(*evacuationFixture), wantRemoved bool, wantReason string) {
 		f := newEvacuationFixture(3, 1)
 		change(&f)
+		if wantReason != "" {
+			f.rv.Status.EvictionBlockers = []v1alpha1.ReplicatedVolumeEvictionBlocker{{
+				ReplicaName: "rv-1-2", Reason: v1alpha1.EvictionBlockReasonHandedOffToEvacuation, Message: "previous handoff",
+			}}
+		}
 		rec := f.start()
 		updated, result := f.run(ctx, rec)
 
@@ -501,6 +507,14 @@ var _ = Describe("Root Reconcile evacuation", func() {
 			for _, transition := range updated.Status.DatameshTransitions {
 				Expect(transition.Type).NotTo(Equal(v1alpha1.ReplicatedVolumeDatameshTransitionTypeForceRemoveReplica))
 			}
+		}
+		if wantReason == v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress ||
+			wantReason == v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked {
+			Expect(updated.Status.EvictionBlockers).To(ConsistOf(And(
+				HaveField("ReplicaName", "rv-1-2"), HaveField("Reason", v1alpha1.EvictionBlockReasonHandedOffToEvacuation),
+			)))
+		} else {
+			Expect(updated.Status.EvictionBlockers).To(BeEmpty())
 		}
 		condition := obju.GetStatusCondition(updated, v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesType)
 		if wantReason == "" { // Maintenance freezes placement conditions.
@@ -848,7 +862,8 @@ var _ = Describe("evacuation placement report after removal", func() {
 		Expect(err).NotTo(HaveOccurred())
 		var evacuation evacuationView
 		Expect(rec.reconcileEvacuationView(ctx, f.rv, f.rvrs, f.rsc, rsp, &evacuation).Error()).NotTo(HaveOccurred())
-		report := computeSatisfyEligibleNodesReport(f.rv, f.rvrs, rsp, evacuation)
+		_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, rsp, nil)
+		report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, rsp, evacuation)
 		Expect(report.violations).To(BeEmpty())
 		if restored && (tieBreaker || synchronized) {
 			Expect(report.status).To(Equal(metav1.ConditionTrue))

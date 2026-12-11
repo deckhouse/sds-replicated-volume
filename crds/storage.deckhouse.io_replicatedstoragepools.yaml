@@ -322,6 +322,12 @@ spec:
                       description: AgentReady indicates whether the sds-replicated-volume
                         agent on this node is ready.
                       type: boolean
+                    evicting:
+                      description: |-
+                        Evicting indicates that a ReplicatedNodeEviction requests eviction of this node.
+                        New data and voting replicas (Diskful, LiminalDiskful, TieBreaker, ShadowDiskful)
+                        cannot be placed here; Access replicas are allowed. The node remains eligible.
+                      type: boolean
                     lvmVolumeGroups:
                       description: LVMVolumeGroups lists LVM volume groups available
                         on this node.
@@ -372,6 +378,7 @@ spec:
                       type: string
                   required:
                   - agentReady
+                  - evicting
                   - nodeName
                   - nodeReady
                   - unschedulable

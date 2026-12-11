@@ -10,7 +10,7 @@ nodes. Partial exclusions are reported in Ready messages; exclusion of all candi
 Watches and reads require `SDN_ENABLED=true` and both Kinds at startup; otherwise they remain
 disabled until restart. Internal-only pools do not read SDN resources.
 
-This controller manages the `ReplicatedStoragePool` status fields by aggregating information from LVMVolumeGroups, Nodes, and agent Pods.
+This controller manages the `ReplicatedStoragePool` status fields by aggregating information from LVMVolumeGroups, Nodes, agent Pods, and ReplicatedNodeEvictions.
 
 ## Purpose
 
@@ -28,6 +28,7 @@ The controller reconciles `ReplicatedStoragePool` status with:
 | ← input | LVMVolumeGroup | Reads LVGs referenced by RSP spec |
 | ← input | Node | Reads nodes matching selector |
 | ← input | Pod (agent) | Reads agent pod readiness |
+| ← input | ReplicatedNodeEviction | Lists requests and marks their nodes as Evicting |
 | → used by | rsc_controller | RSC uses `RSP.Status.EligibleNodes` for validation |
 | → used by | node_controller | Reads `RSP.Status.EligibleNodes` to manage node labels |
 
@@ -41,7 +42,13 @@ eligible = matchesNodeLabelSelector
        AND (nodeReady OR withinGracePeriod)
 ```
 
-For each eligible node, the controller also records LVG readiness and agent readiness.
+For each eligible node, the controller also records LVG readiness, agent readiness, and `Evicting`.
+One List of all cluster-scoped ReplicatedNodeEvictions supplies the set of node names under eviction.
+Only requests without `deletionTimestamp` count: cancellation clears the flag immediately, even
+while a finalizer keeps the request object alive. A request outside the pool does not change it.
+
+`Evicting` never removes the node from the list (grace-based exclusion is unchanged), and a change
+of the flag increments `eligibleNodesRevision`. The controller never writes Node cordon.
 
 ## Reconciliation Structure
 
@@ -55,6 +62,7 @@ Reconcile (root) [In-place reconciliation]
 │   └── Zones validation                      — add zone requirement
 ├── getSortedNodes                            — fetch nodes (filtered by selector)
 ├── getAgentReadiness                         — fetch agent pods and compute readiness
+├── getEvictingNodeNames                       — list requests without deletionTimestamp
 ├── computeActualEligibleNodes (details)      — compute eligible nodes list
 │   ├── buildLVGByNodeMap (details)           — map LVGs to nodes
 │   └── Grace period logic (details)          — handle NotReady nodes
@@ -80,7 +88,7 @@ flowchart TD
     Validate -->|Invalid| SetFalse["Ready=False + phase + Patch"]
     SetFalse --> Done2([Done])
 
-    Validate -->|Valid| GetInputs[Get Nodes + Agent Readiness]
+    Validate -->|Valid| GetInputs["Get Nodes + Agent Readiness + Evicting Nodes"]
     GetInputs --> Compute[computeActualEligibleNodes]
     Compute --> Apply["Apply eligible nodes +<br/>Ready=True + phase"]
 
@@ -142,6 +150,7 @@ For each eligible node, the controller records:
 - **ZoneName** — from `topology.kubernetes.io/zone` label
 - **NodeReady** — current node readiness status
 - **Unschedulable** — from `node.spec.unschedulable`
+- **Evicting** — a non-deleting ReplicatedNodeEviction references this node
 - **AgentReady** — whether the sds-replicated-volume agent pod on this node is ready
 - **LVMVolumeGroups** — list of matching LVGs with:
   - **Name** — LVMVolumeGroup resource name
@@ -166,9 +175,13 @@ This controller manages `RSP.Status` fields only and does not create external la
 | Resource | Events | Handler |
 |----------|--------|---------|
 | ReplicatedStoragePool | Generation changes | Direct (primary) |
+| ReplicatedNodeEviction | Create, Delete, presence of deletionTimestamp changes; status updates ignored | Index by eligible node name |
 | Node | Label changes, Ready condition, spec.unschedulable | Index + selector matching |
 | LVMVolumeGroup | Generation, unschedulable annotation, Ready condition, ThinPools[].Ready | Index by LVG name |
 | Pod (agent) | Ready condition changes, namespace + label filter | Index by node name |
+
+A request maps only to pools already containing its node. Nodes added later pick up the flag
+from the full request List during normal pool reconciliation.
 
 ## Indexes
 
@@ -186,12 +199,14 @@ flowchart TD
         Nodes[Nodes]
         LVGs[LVMVolumeGroups]
         AgentPods[Agent Pods]
+        RNE[ReplicatedNodeEvictions]
     end
 
     subgraph compute [Compute]
         BuildSelector[Build node selector<br>from NodeLabelSelector + Zones]
         BuildLVGMap[buildLVGByNodeMap]
         GetAgent[getAgentReadiness]
+        GetEvicting[getEvictingNodeNames]
         ComputeEligible[computeActualEligibleNodes]
     end
 
@@ -212,6 +227,8 @@ flowchart TD
 
     AgentPods --> GetAgent
     GetAgent --> ComputeEligible
+    RNE --> GetEvicting
+    GetEvicting --> ComputeEligible
 
     ComputeEligible --> EN
     ComputeEligible --> ENRev

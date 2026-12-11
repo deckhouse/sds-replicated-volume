@@ -181,7 +181,7 @@ var _ = Describe("reconcileLayoutConvergence: CEL validity of the retype patch",
 		var before v1alpha1.ReplicatedVolumeReplica
 		Expect(rec.cl.Get(ctx, key, &before)).To(Succeed())
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 
@@ -215,7 +215,7 @@ var _ = Describe("reconcileLayoutConvergence: CEL validity of the retype patch",
 		fresh, err := rec.getRVRsSorted(ctx, "rv-1")
 		Expect(err).NotTo(HaveOccurred())
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 

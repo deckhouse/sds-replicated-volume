@@ -216,7 +216,8 @@ func guardRSPAvailable(gctx *globalContext, _ *ReplicaContext) dmte.GuardResult 
 	return dmte.GuardResult{}
 }
 
-// guardNodeEligible blocks if the replica's node is not in the RSP eligible nodes.
+// guardNodeEligible blocks if the replica's node is not in the RSP eligible nodes,
+// or is evicting and the membership request does not target Access.
 // Uses lazy-cached eligibleNode on ReplicaContext.
 func guardNodeEligible(_ *globalContext, rctx *ReplicaContext) dmte.GuardResult {
 	if rctx.gctx.rsp == nil {
@@ -225,10 +226,17 @@ func guardNodeEligible(_ *globalContext, rctx *ReplicaContext) dmte.GuardResult 
 			Message: "waiting for ReplicatedStoragePool to be available",
 		}
 	}
-	if rctx.getEligibleNode() == nil {
+	node := rctx.getEligibleNode()
+	if node == nil {
 		return dmte.GuardResult{
 			Blocked: true,
 			Message: fmt.Sprintf("node %s is not in eligible nodes", rctx.nodeName),
+		}
+	}
+	if node.Evicting && (rctx.membershipRequest == nil || rctx.membershipRequest.Request.Type != v1alpha1.ReplicaTypeAccess) {
+		return dmte.GuardResult{
+			Blocked: true,
+			Message: fmt.Sprintf("node %s is being evicted (ReplicatedNodeEviction)", rctx.nodeName),
 		}
 	}
 	return dmte.GuardResult{}
@@ -277,6 +285,64 @@ func DiskfulRemovalReadiness(
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	name string,
 ) (ready, upToDate bool, message string) {
+	gctx, rctx, message := findRemovalSubject(rv, rvrs, name,
+		v1alpha1.DatameshMemberTypeDiskful, v1alpha1.ReplicaTypeDiskful)
+	if rctx == nil {
+		return false, false, message
+	}
+	upToDate = isUpToDateDiskful(rctx)
+	if result := firstBlockedPlanGuard(gctx, rctx, removeDiskfulGuards); result.Blocked {
+		if upToDate && upToDateDiskfulCount(gctx) == 1 && result.Message == guardGMDRPreserved(gctx, rctx).Message {
+			result.Message = "would lose the last UpToDate copy; " + result.Message
+		}
+		return false, upToDate, result.Message
+	}
+	return true, upToDate, ""
+}
+
+// diskfulToAccessGuards is shared by both D→A plans and their readiness check.
+// Voter parity is selected by dispatch and remains a plan-specific guard.
+var diskfulToAccessGuards = slices.Concat(loseVoterGuards, []any{guardVolumeAccessNotLocal})
+
+// DiskfulToAccessReadiness checks the D→A safety guards without mutating inputs.
+// Attachment is allowed: Access preserves the pod's network access to the volume.
+func DiskfulToAccessReadiness(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	name string,
+) (ready bool, message string) {
+	return planGuardsReadiness(rv, rvrs, name, v1alpha1.DatameshMemberTypeDiskful, v1alpha1.ReplicaTypeDiskful, diskfulToAccessGuards)
+}
+
+// planGuardsReadiness checks the first blocking guard for the exact member and replica types.
+func planGuardsReadiness(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	name string,
+	memberType v1alpha1.DatameshMemberType,
+	replicaType v1alpha1.ReplicaType,
+	guards []any,
+) (bool, string) {
+	gctx, rctx, message := findRemovalSubject(rv, rvrs, name, memberType, replicaType)
+	if rctx == nil {
+		return false, message
+	}
+	if result := firstBlockedPlanGuard(gctx, rctx, guards); result.Blocked {
+		return false, result.Message
+	}
+	return true, ""
+}
+
+// findRemovalSubject builds the contexts for a readiness check and returns the named
+// replica's context, or a nil context and the refusal when it is missing or not of the
+// exact member and replica type the removal plan expects.
+func findRemovalSubject(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	name string,
+	memberType v1alpha1.DatameshMemberType,
+	replicaType v1alpha1.ReplicaType,
+) (*globalContext, *ReplicaContext, string) {
 	p := buildContexts(rv, nil, rvrs, nil, FeatureFlags{}, nil)
 	gctx := p.Global()
 	for i := range gctx.allReplicas {
@@ -284,26 +350,23 @@ func DiskfulRemovalReadiness(
 		if rctx.name != name {
 			continue
 		}
-		if rctx.member == nil || rctx.member.Type != v1alpha1.DatameshMemberTypeDiskful ||
-			rctx.rvr == nil || rctx.rvr.Spec.Type != v1alpha1.ReplicaTypeDiskful {
-			return false, false, "member and replica must both be Diskful"
+		if rctx.member == nil || rctx.member.Type != memberType || rctx.rvr == nil || rctx.rvr.Spec.Type != replicaType {
+			return gctx, nil, fmt.Sprintf("member and replica must both be %s", replicaType)
 		}
-		upToDate = isUpToDateDiskful(rctx)
-		lastCopy := upToDate && upToDateDiskfulCount(gctx) == 1
-		// The plan builder accepts only this shape in a replica-scoped plan.
-		for _, guard := range removeDiskfulGuards {
-			result := guard.(func(*globalContext, *ReplicaContext) dmte.GuardResult)(gctx, rctx)
-			if !result.Blocked {
-				continue
-			}
-			if lastCopy && result.Message == guardGMDRPreserved(gctx, rctx).Message {
-				result.Message = "would lose the last UpToDate copy; " + result.Message
-			}
-			return false, upToDate, result.Message
-		}
-		return true, upToDate, ""
+		return gctx, rctx, ""
 	}
-	return false, false, "diskful replica is missing"
+	return gctx, nil, fmt.Sprintf("%s replica is missing", strings.ToLower(string(replicaType)))
+}
+
+// firstBlockedPlanGuard is firstBlockedGuard over a plan's guard list ([]any, as the plan
+// builder takes it); a replica-scoped plan accepts only the replica-guard shape.
+func firstBlockedPlanGuard(gctx *globalContext, rctx *ReplicaContext, guards []any) dmte.GuardResult {
+	for _, guard := range guards {
+		if result := guard.(func(*globalContext, *ReplicaContext) dmte.GuardResult)(gctx, rctx); result.Blocked {
+			return result
+		}
+	}
+	return dmte.GuardResult{}
 }
 
 // guardVolumeAccessLocalForDemotion blocks if the member is attached and
@@ -685,6 +748,32 @@ func evaluateZoneFTT(gctx *globalContext, rctx *ReplicaContext, subjectBecomesTi
 // Leaving-TB guards
 //
 // Preconditions for removing a TB (RemoveReplica(TB), ChangeReplicaType(TB→...)).
+
+// removeTieBreakerGuards is shared by readiness checks and RemoveReplica(TB).
+var removeTieBreakerGuards = slices.Concat(commonRemoveGuards, loseTBGuards)
+
+// tieBreakerToAccessGuards preserves the TB→A plan's guard order for readiness.
+var tieBreakerToAccessGuards = slices.Concat([]any{guardVolumeAccessNotLocal}, loseTBGuards)
+
+// TieBreakerToAccessReadiness checks the TB→A safety guards without mutating inputs.
+// An attached TB can remain as Access once the other TB members cover quorum.
+func TieBreakerToAccessReadiness(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	name string,
+) (ready bool, message string) {
+	return planGuardsReadiness(rv, rvrs, name, v1alpha1.DatameshMemberTypeTieBreaker, v1alpha1.ReplicaTypeTieBreaker, tieBreakerToAccessGuards)
+}
+
+// TieBreakerRemovalReadiness checks the RemoveReplica(TB) safety guards without
+// mutating inputs. The caller also checks active RVAs and replacement readiness.
+func TieBreakerRemovalReadiness(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	name string,
+) (ready bool, message string) {
+	return planGuardsReadiness(rv, rvrs, name, v1alpha1.DatameshMemberTypeTieBreaker, v1alpha1.ReplicaTypeTieBreaker, removeTieBreakerGuards)
+}
 
 // guardTBSufficient blocks if releasing this TB would leave fewer OPERATIONAL TBs than
 // required. TB_min is derived from the current voter count and target FTT via the shared

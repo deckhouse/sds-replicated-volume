@@ -92,6 +92,8 @@ var currentMetricsRVProblemConditionTypes = []string{
 //     monitoring/prometheus-rules/replicated-storage-health.yaml;
 //   - metricNameCollectorUp: monitoring/prometheus-rules/current-metrics.tpl;
 //   - metricNameRSPLVGInfo: monitoring/prometheus-rules/replicated-storage-pool-capacity.yaml;
+//   - metricNameNodeEvictionReplicas and metricNameNodeEvictionBlockedOldest:
+//     monitoring/prometheus-rules/replicated-node-eviction.yaml;
 //   - metricNameRSPLVGInfo and metricNameRSCReplicas: the capacity panels of
 //     monitoring/grafana-dashboards/storage/sds-replicated-volume.json.
 const (
@@ -180,6 +182,8 @@ type currentMetricsCollector struct {
 	rscConditionProblemDesc        *prometheus.Desc
 	rspLVGInfoDesc                 *prometheus.Desc
 	rscReplicasDesc                *prometheus.Desc
+	nodeEvictionReplicasDesc       *prometheus.Desc
+	nodeEvictionBlockedOldestDesc  *prometheus.Desc
 	rvDeletingDesc                 *prometheus.Desc
 	deletingOldestDesc             *prometheus.Desc
 	datameshTransitionOldestDesc   *prometheus.Desc
@@ -306,6 +310,18 @@ func newCurrentMetricsCollector(reader client.Reader, log logr.Logger) *currentM
 			[]string{LabelStorageClass, LabelStoragePool},
 			nil,
 		),
+		nodeEvictionReplicasDesc: prometheus.NewDesc(
+			metricNameNodeEvictionReplicas,
+			"Current replica counts from ReplicatedNodeEviction status.replicas, with node=spec.nodeName. State remaining counts all data or voting replicas still on the node; inProgress and blocked are disjoint subsets of remaining. A request without status.replicas produces no series; a completed request keeps zero counts until deleted. Deleting requests are excluded because cancellation freezes their status. Built from controller cache at scrape time.",
+			[]string{LabelNode, LabelState},
+			nil,
+		),
+		nodeEvictionBlockedOldestDesc: prometheus.NewDesc(
+			metricNameNodeEvictionBlockedOldest,
+			"Unix time of lastTransitionTime of the True Blocked condition of a ReplicatedNodeEviction, with node=spec.nodeName; time() minus the value is how long eviction has been blocked. This marks the start of a period in which the node continuously has at least one blocked volume. Changes to the reason or set of blocked volumes while Blocked stays True keep the timestamp, so it can predate the oldest current blockage. No series is emitted when Blocked is absent or not True, or while the request is deleting and its status is frozen. Built from controller cache at scrape time.",
+			[]string{LabelNode},
+			nil,
+		),
 	}
 }
 
@@ -323,6 +339,8 @@ func (c *currentMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.rscConditionProblemDesc
 	ch <- c.rspLVGInfoDesc
 	ch <- c.rscReplicasDesc
+	ch <- c.nodeEvictionReplicasDesc
+	ch <- c.nodeEvictionBlockedOldestDesc
 	ch <- c.rvDeletingDesc
 	ch <- c.deletingOldestDesc
 	ch <- c.datameshTransitionOldestDesc
@@ -376,6 +394,12 @@ func (c *currentMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
+	var rneList v1alpha1.ReplicatedNodeEvictionList
+	if err := c.reader.List(ctx, &rneList, client.UnsafeDisableDeepCopy); err != nil {
+		c.collectError(ch, err, "listing ReplicatedNodeEvictions for current metrics")
+		return
+	}
+
 	storageClasses := collectStorageClassNames(rscList.Items, rvList.Items, rvrList.Items, rvaList.Items)
 
 	collectRVCounts(ch, c.rvCountDesc, storageClasses, rvList.Items)
@@ -386,6 +410,8 @@ func (c *currentMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	collectRSCConditionProblems(ch, c.rscConditionProblemDesc, rscList.Items)
 	collectRSPLVGInfo(ch, c.rspLVGInfoDesc, rspList.Items)
 	collectRSCReplicas(ch, c.rscReplicasDesc, rscList.Items)
+	collectNodeEvictionReplicas(ch, c.nodeEvictionReplicasDesc, rneList.Items)
+	collectNodeEvictionBlockedOldest(ch, c.nodeEvictionBlockedOldestDesc, rneList.Items)
 	collectRVDeleting(ch, c.rvDeletingDesc, rvList.Items)
 	collectDeletingOldest(ch, c.deletingOldestDesc, rvList.Items, rvrList.Items, rvaList.Items)
 	collectDatameshTransitionOldest(ch, c.datameshTransitionOldestDesc, rvList.Items, rvrList.Items)
@@ -405,6 +431,7 @@ func (c *currentMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		{"rv", len(rvList.Items)},
 		{"rvr", len(rvrList.Items)},
 		{"rva", len(rvaList.Items)},
+		{"rne", len(rneList.Items)},
 	} {
 		ch <- prometheus.MustNewConstMetric(c.collectorObjectsDesc, prometheus.GaugeValue, float64(o.count), o.kind)
 	}

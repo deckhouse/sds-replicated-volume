@@ -226,6 +226,13 @@ disagree with reality.
 
 ## Node and LVG Readiness
 
+- **Evicting node is excluded with an operator-visible reason.** Diskful and TieBreaker with
+  no alternative stay unassigned and get `Scheduled=False/SchedulingFailed`, with
+  `excluded: node evicting` in the message. A Diskful with an assigned node but no LVG is blocked too.
+- **Manual volumes without RSC choose another node.** Diskful and TieBreaker use the pool from
+  `status.configuration` and choose a non-evicting node. Access stays on its node without a
+  Scheduled condition. Existing readiness tests cover nodes without the Evicting flag.
+
 1. **NodeReady=false → node is skipped.**
    2 nodes: ready (score=50) and not-ready (score=100). Despite the higher score, the not-ready node is skipped.
 

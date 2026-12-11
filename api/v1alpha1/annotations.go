@@ -46,4 +46,10 @@ const (
 	// random secret. The value must be non-empty and at most 64 characters.
 	// Only used during adopt/v1 formation.
 	AdoptSharedSecretAnnotationKey = annotationPrefix + "adopt-shared-secret"
+
+	// EvictionReplacementNodeAnnotationKey is set by the controller on a replacement
+	// ReplicatedVolumeReplica created by a planned node eviction. The value is the name of
+	// the node under eviction. When that node no longer has a live ReplicatedNodeEviction,
+	// a replacement that has not joined the datamesh yet is deleted.
+	EvictionReplacementNodeAnnotationKey = annotationPrefix + "eviction-replacement-for-node"
 )

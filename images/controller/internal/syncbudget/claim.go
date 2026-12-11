@@ -151,9 +151,12 @@ func SortQueue(queue []Claim) {
 // ComputeActualNeededEnds reports how many resync ends rv needs on each node that could send it
 // data, keyed by node name.
 //
-// Every sender is charged the full shortfall k = max(0, D - upToDateVoters), not a share of it:
+// Every sender is charged the full shortfall k = max(0, D + moves - upToDateVoters), not a share of it:
 // which sender feeds which target is DRBD's choice, so one node may end up feeding all k targets
 // at once. Over-counting is the safe direction.
+// D is the configured diskful count; moves counts eviction markers whose evictees remain datamesh
+// members. A marker charges its replacement before that replica exists and stops charging once
+// enough voters are UpToDate or the evictee leaves.
 //
 // An empty result means there is no budget to spend — the volume is not short of copies, or no
 // node holds data to send.
@@ -162,7 +165,7 @@ func ComputeActualNeededEnds(
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 ) map[string]int {
 	// The same helper the class ladder uses, so priority and charge cannot drift apart.
-	short, ok := computeActualCopiesShort(rv)
+	_, short, ok := computeActualCopiesShort(rv)
 	if !ok || short <= 0 {
 		return nil
 	}

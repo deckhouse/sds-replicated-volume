@@ -10,6 +10,14 @@ rules:
 - apiGroups:
   - storage.deckhouse.io
   resources:
+  - replicatednodeevictions
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - storage.deckhouse.io
+  resources:
   - replicatedstorageclasses
   verbs:
   - get
@@ -123,6 +131,13 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - storage.deckhouse.io
+  resources:
+  - replicatednodeevictions
+  verbs:
+  - create
+  - delete
 - apiGroups:
   - storage.deckhouse.io
   resources:

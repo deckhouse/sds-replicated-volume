@@ -91,7 +91,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 	})
 
 	It("returns eligible node when all conditions match", func() {
-		result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+		result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 		Expect(result).To(HaveLen(1))
 		Expect(result[0].NodeName).To(Equal("node-1"))
@@ -110,7 +110,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 		It("extracts zone label from node", func() {
 			nodes[0].zoneName = "zone-x"
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].ZoneName).To(Equal("zone-x"))
@@ -119,7 +119,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 		It("sets empty zone when label is missing", func() {
 			nodes[0].zoneName = ""
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].ZoneName).To(BeEmpty())
@@ -132,7 +132,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 				{Name: "lvg-2"}, // This LVG does not exist on node-1.
 			}
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			// Node is still eligible but without LVGs.
 			Expect(result).To(HaveLen(1))
@@ -149,7 +149,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 				LastTransitionTime: now.Add(-10 * time.Minute),
 			}
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(BeEmpty())
 		})
@@ -161,7 +161,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 				LastTransitionTime: now.Add(-2 * time.Minute),
 			}
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].NodeReady).To(BeFalse())
@@ -174,7 +174,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 			lvg.unschedulable = true
 			lvgs["lvg-1"] = lvg
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].LVMVolumeGroups[0].Unschedulable).To(BeTrue())
@@ -185,7 +185,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 		It("marks node as unschedulable when spec.unschedulable is true", func() {
 			nodes[0].unschedulable = true
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].Unschedulable).To(BeTrue())
@@ -196,7 +196,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 		It("populates AgentReady from agentReadyByNode map", func() {
 			agentReadyByNode["node-1"] = false
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].AgentReady).To(BeFalse())
@@ -205,7 +205,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 		It("sets AgentReady to false when node not in map", func() {
 			delete(agentReadyByNode, "node-1")
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].AgentReady).To(BeFalse())
@@ -218,7 +218,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 			lvg.ready = false
 			lvgs["lvg-1"] = lvg
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].LVMVolumeGroups[0].Ready).To(BeFalse())
@@ -231,7 +231,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 			}
 			// thin pool not in thinPoolReady set = not ready
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].LVMVolumeGroups[0].Ready).To(BeFalse())
@@ -246,7 +246,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 			lvg.thinPoolReady = map[string]struct{}{"thin-pool-1": {}}
 			lvgs["lvg-1"] = lvg
 
-			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(result).To(HaveLen(1))
 			Expect(result[0].LVMVolumeGroups[0].Ready).To(BeTrue())
@@ -255,7 +255,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 
 	Context("worldStateExpiresAt", func() {
 		It("returns nil when no grace period is active", func() {
-			_, expiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			_, expiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(expiresAt).To(BeNil())
 		})
@@ -268,7 +268,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 				LastTransitionTime: transitionTime,
 			}
 
-			_, expiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+			_, expiresAt := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 			Expect(expiresAt).NotTo(BeNil())
 			expected := transitionTime.Add(testGracePeriod)
@@ -291,7 +291,7 @@ var _ = Describe("computeActualEligibleNodes", func() {
 			},
 		})
 
-		result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, now)
+		result, _ := computeActualEligibleNodes(rsp, lvgs, nodes, agentReadyByNode, nil, now)
 
 		Expect(result).To(HaveLen(2))
 		Expect(result[0].NodeName).To(Equal("node-1"))
@@ -715,6 +715,102 @@ var _ = Describe("Reconciler", func() {
 	})
 
 	Describe("Reconcile", func() {
+		// setUpEvictionPool reconciles a pool with one node once and returns the request
+		// and the revision it reached, so a test can then add or remove eviction requests.
+		setUpEvictionPool := func(ctx SpecContext, ready corev1.ConditionStatus) (reconcile.Request, int64) {
+			rsp := &v1alpha1.ReplicatedStoragePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "rsp-1"},
+				Spec: v1alpha1.ReplicatedStoragePoolSpec{
+					Type: v1alpha1.ReplicatedStoragePoolTypeLVM,
+					EligibleNodesPolicy: v1alpha1.ReplicatedStoragePoolEligibleNodesPolicy{
+						NotReadyGracePeriod: metav1.Duration{Duration: testGracePeriod},
+					},
+				},
+			}
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+				Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+					{Type: corev1.NodeReady, Status: ready, LastTransitionTime: metav1.Now()},
+				}},
+			}
+			cl = fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(rsp, node).WithStatusSubresource(rsp).Build()
+			rec = NewReconciler(cl, logr.Discard(), "test-namespace", nil)
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rsp)}
+			_, err := rec.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cl.Get(ctx, req.NamespacedName, rsp)).To(Succeed())
+			Expect(rsp.Status.EligibleNodes).To(HaveLen(1))
+			Expect(rsp.Status.EligibleNodes[0].Evicting).To(BeFalse())
+			return req, rsp.Status.EligibleNodesRevision
+		}
+
+		// reconcileEligibleNode reconciles the pool again and returns its only eligible node.
+		reconcileEligibleNode := func(ctx SpecContext, req reconcile.Request) (*v1alpha1.ReplicatedStoragePool, reconcile.Result) {
+			result, err := rec.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			rsp := &v1alpha1.ReplicatedStoragePool{}
+			Expect(cl.Get(ctx, req.NamespacedName, rsp)).To(Succeed())
+			Expect(rsp.Status.EligibleNodes).To(HaveLen(1))
+			Expect(rsp.Status.EligibleNodes[0].NodeName).To(Equal("node-1"))
+			return rsp, result
+		}
+
+		newRNE := func(nodeName string) *v1alpha1.ReplicatedNodeEviction {
+			return &v1alpha1.ReplicatedNodeEviction{
+				ObjectMeta: metav1.ObjectMeta{Name: nodeName},
+				Spec:       v1alpha1.ReplicatedNodeEvictionSpec{NodeName: nodeName},
+			}
+		}
+
+		DescribeTable("updates Evicting and revision over the request lifecycle", func(ctx SpecContext, keepFinalizer bool) {
+			req, revision := setUpEvictionPool(ctx, corev1.ConditionTrue)
+
+			rne := newRNE("node-1")
+			if keepFinalizer {
+				obju.AddFinalizer(rne, "test/hold")
+			}
+			Expect(cl.Create(ctx, rne)).To(Succeed())
+			rsp, _ := reconcileEligibleNode(ctx, req)
+			Expect(rsp.Status.EligibleNodes[0].Evicting).To(BeTrue())
+			Expect(rsp.Status.EligibleNodesRevision).To(Equal(revision + 1))
+
+			Expect(cl.Delete(ctx, rne)).To(Succeed())
+			if keepFinalizer {
+				Expect(cl.Get(ctx, client.ObjectKeyFromObject(rne), rne)).To(Succeed())
+				Expect(rne.DeletionTimestamp.IsZero()).To(BeFalse())
+			}
+			rsp, _ = reconcileEligibleNode(ctx, req)
+			Expect(rsp.Status.EligibleNodes[0].Evicting).To(BeFalse())
+			Expect(rsp.Status.EligibleNodesRevision).To(Equal(revision + 2))
+		},
+			Entry("deleted request", false),
+			Entry("deleting request with finalizer", true),
+		)
+
+		It("ignores an eviction request for a node outside the pool", func(ctx SpecContext) {
+			req, revision := setUpEvictionPool(ctx, corev1.ConditionTrue)
+			Expect(cl.Create(ctx, newRNE("node-outside"))).To(Succeed())
+
+			rsp, _ := reconcileEligibleNode(ctx, req)
+			Expect(rsp.Status.EligibleNodes[0].Evicting).To(BeFalse())
+			Expect(rsp.Status.EligibleNodesRevision).To(Equal(revision))
+		})
+
+		It("keeps an evicting NotReady node within grace eligible and does not cordon it", func(ctx SpecContext) {
+			req, revision := setUpEvictionPool(ctx, corev1.ConditionFalse)
+			Expect(cl.Create(ctx, newRNE("node-1"))).To(Succeed())
+
+			rsp, result := reconcileEligibleNode(ctx, req)
+			Expect(rsp.Status.EligibleNodes[0].Evicting).To(BeTrue())
+			Expect(rsp.Status.EligibleNodes[0].NodeReady).To(BeFalse())
+			Expect(rsp.Status.EligibleNodesRevision).To(Equal(revision + 1))
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			node := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "node-1"}, node)).To(Succeed())
+			Expect(node.Spec.Unschedulable).To(BeFalse())
+		})
+
 		It("does nothing when RSP is not found", func() {
 			cl = fake.NewClientBuilder().WithScheme(scheme).Build()
 			rec = NewReconciler(cl, logr.Discard(), "test-namespace", nil)

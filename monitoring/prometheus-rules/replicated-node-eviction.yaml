@@ -1,0 +1,67 @@
+# Alerts on stalled planned node evictions (new control plane).
+#
+# These current metrics are exported only by the new control plane controller on the leader;
+# its ServiceMonitor is gated on newControlPlane. Without those series the expression is empty.
+# Like replicated-volume-layout.yaml, this is a static .yaml with no Helm templating or gate:
+# {{ $labels.node }} and {{ $value | humanizeTimestamp }} stay Prometheus templates.
+- name: kubernetes.replicated.node_eviction
+  rules:
+    - alert: D8ReplicatedNodeEvictionBlocked
+      # Select blocked nodes with no active replica moves; the value is the blockage start time.
+      expr: |
+        max by (node) (sds_node_eviction_blocked_oldest_timestamp_seconds)
+        unless on (node)
+        (sds_node_eviction_replicas{state="inProgress"} > 0)
+      # Require 30 minutes of blockage with no move in progress.
+      for: 30m
+      # Bridge current-metric gaps on restart or leader change; keep equal to the for of
+      # D8SdsReplicatedVolumeCurrentMetricsUnavailable, which takes over for longer gaps.
+      keep_firing_for: 5m
+      labels:
+        severity_level: "6"
+        tier: cluster
+      annotations:
+        plk_markup_format: "markdown"
+        plk_protocol_version: "1"
+        plk_labels_as_annotations: "node"
+        plk_create_group_if_not_exists__d8_replicated_node_eviction: "D8ReplicatedNodeEviction,tier=~tier,prometheus=deckhouse,kubernetes=~kubernetes"
+        plk_grouped_by__d8_replicated_node_eviction: "D8ReplicatedNodeEviction,tier=~tier,prometheus=deckhouse,kubernetes=~kubernetes"
+        summary: Planned node eviction is blocked with no moves in progress
+        description: |
+          The eviction of node `{{ $labels.node }}` has been blocked since {{ $value | humanizeTimestamp }}, with no replica move in progress for at least 30 minutes. The timestamp marks continuous blockage, so it may predate the currently blocked volumes.
+
+          Eviction preserves the data: the old copy stays until its replacement is `UpToDate`.
+
+          `WaitingForResyncSlot` counts as a blockage. With four resync slots per node, replacements for hundreds of volumes synchronize in batches, and `Blocked=True` can last for hours during normal progress. A plain 30-minute blockage threshold would alert on every large eviction. This alert instead waits for 30 minutes with at least one blockage and `inProgress == 0`, so a moving queue does not wake operators and a stuck eviction does not linger for weeks. The tradeoff is that a blocker beside active moves, such as `NoEligibleNode` for one volume, is visible in status and `VolumeBlocked` events immediately but alerts only 30 minutes after the other moves finish. A move whose resync itself stalls without a reported blockage also suppresses this alert; check the DRBD alerts for that case.
+
+          The recommended course of action:
+
+          1. Check the `Remaining` and `Blocked` columns, the blocked volumes (volume, reason and message), and the `Blocked` condition. `blockedVolumes` shows at most ten volumes; the `Blocked` count includes all of them:
+
+             ```shell
+             kubectl get rne {{ $labels.node }}
+             kubectl get rne {{ $labels.node }} -o jsonpath='{range .status.blockedVolumes[*]}{.volume}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
+             kubectl get rne {{ $labels.node }} -o jsonpath='{range .status.conditions[?(@.type=="Blocked")]}{.status}/{.reason}: {.message}{"\n"}{end}'
+             ```
+
+          2. Act on the reported reason:
+
+             - `NoEligibleNode`: free capacity or add an eligible node according to the scheduler's message.
+             - `WaitingForResyncSlot`: slots are occupied by other resyncs; normally wait for them to finish. Check their progress if the queue stays idle.
+             - `WaitingForPodToLeave`: drain the pod from this node so its local replica can leave.
+             - `UnderMaintenance`: clear `spec.maintenance` on the affected volume to resume reconciliation.
+             - `GuardBlocked`: inspect the volume's `SatisfyEligibleNodes` condition and resolve the named safety guard or pending layout change.
+
+             `HandedOffToEvacuation` volumes remain visible in `blockedVolumes` and the `Blocked` count, but do not set `Blocked=True` or trigger this alert. They are covered by `D8ReplicatedVolumeNotResilient`, `D8ReplicatedVolumeLayoutDegraded` and node alerts. Inspect the volume's `SatisfyEligibleNodes` condition for stalled evacuation.
+
+          3. Read the request's events. Cluster-scoped requests record events in `default`; the `events.k8s.io` API uses `regarding`, rather than the core API's `involvedObject`:
+
+             ```shell
+             kubectl get events.events.k8s.io -n default --field-selector regarding.kind=ReplicatedNodeEviction,regarding.name={{ $labels.node }}
+             ```
+
+          4. The alert resolves once no blockages remain or a move starts. To cancel the eviction, delete the request:
+
+             ```shell
+             kubectl delete rne {{ $labels.node }}
+             ```

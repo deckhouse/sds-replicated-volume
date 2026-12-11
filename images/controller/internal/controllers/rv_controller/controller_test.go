@@ -18,13 +18,17 @@ package rvcontroller
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/indexes/testhelpers"
@@ -287,5 +291,45 @@ var _ = Describe("mapRSPToRVs", func() {
 		result := mapFn(context.Background(), rsp)
 
 		Expect(result).To(BeEmpty())
+	})
+})
+
+var _ = Describe("mapRNEToRVs", func() {
+	It("maps marked volumes on cancellation and replica volumes on creation, once per volume", func(ctx SpecContext) {
+		first := &v1alpha1.ReplicatedVolume{ObjectMeta: metav1.ObjectMeta{Name: "rv-first"}}
+		first.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{
+			{ReplicaName: "first-0", NodeName: "node-0"},
+			{ReplicaName: "first-1", NodeName: "node-0"},
+			{ReplicaName: "first-2", NodeName: "node-1"},
+		}
+		second := &v1alpha1.ReplicatedVolume{ObjectMeta: metav1.ObjectMeta{Name: "rv-second"}}
+		second.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "second-0", NodeName: "node-0"}}
+		unrelated := &v1alpha1.ReplicatedVolume{ObjectMeta: metav1.ObjectMeta{Name: "rv-unrelated"}}
+		unrelated.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "other-0", NodeName: "node-1"}}
+		unmarked := &v1alpha1.ReplicatedVolume{ObjectMeta: metav1.ObjectMeta{Name: "rv-unmarked"}}
+		unmarked.Status.Datamesh.Members = []v1alpha1.DatameshMember{{Name: "member-0", NodeName: "node-0"}}
+		replica := &v1alpha1.ReplicatedVolumeReplica{ObjectMeta: metav1.ObjectMeta{Name: "member-0"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{ReplicatedVolumeName: unmarked.Name, NodeName: "node-0"}}
+		duplicate := &v1alpha1.ReplicatedVolumeReplica{ObjectMeta: metav1.ObjectMeta{Name: "first-0"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{ReplicatedVolumeName: first.Name, NodeName: "node-0"}}
+		cl := testhelpers.WithRVRByNodeNameIndex(testhelpers.WithRVByEvictionMoveNodeNameIndex(fake.NewClientBuilder().WithScheme(newScheme()))).
+			WithObjects(first, second, unrelated, unmarked, replica, duplicate).Build()
+		mapFn := mapRNEToRVs(cl)
+		rne := &v1alpha1.ReplicatedNodeEviction{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}, Spec: v1alpha1.ReplicatedNodeEvictionSpec{NodeName: "node-0"}}
+		want := []reconcile.Request{{NamespacedName: client.ObjectKey{Name: first.Name}}, {NamespacedName: client.ObjectKey{Name: second.Name}}}
+		Expect(mapFn(ctx, rne)).To(ConsistOf(append(want, reconcile.Request{NamespacedName: client.ObjectKey{Name: unmarked.Name}})))
+		rne.DeletionTimestamp = new(metav1.Now())
+		Expect(mapFn(ctx, rne)).To(ConsistOf(want))
+		rne.Name = "node-missing"
+		Expect(mapFn(ctx, rne)).To(BeEmpty())
+		Expect(mapFn(ctx, nil)).To(BeEmpty())
+		Expect(mapFn(ctx, (*v1alpha1.ReplicatedNodeEviction)(nil))).To(BeEmpty())
+		Expect(mapFn(ctx, first)).To(BeEmpty())
+	})
+	It("returns no requests when the indexed list fails", func(ctx SpecContext) {
+		cl := fake.NewClientBuilder().WithScheme(newScheme()).WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("list failed")
+			},
+		}).Build()
+		Expect(mapRNEToRVs(cl)(ctx, &v1alpha1.ReplicatedNodeEviction{ObjectMeta: metav1.ObjectMeta{Name: "node-0"}})).To(BeEmpty())
 	})
 })

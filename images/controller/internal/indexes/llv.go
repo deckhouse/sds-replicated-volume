@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	snc "github.com/deckhouse/sds-node-configurator/api/v1alpha1"
+	obju "github.com/deckhouse/sds-replicated-volume/api/objutilv1"
+	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 )
 
 const (
@@ -55,4 +57,25 @@ func RegisterLLVByRVROwner(mgr manager.Manager) error {
 		return fmt.Errorf("index LVMLogicalVolume by ownerReference to RVR: %w", err)
 	}
 	return nil
+}
+
+// IndexFieldLLVByReplicatedVolumeNodeName indexes volume-labelled backing LLVs by their actual node.
+const IndexFieldLLVByReplicatedVolumeNodeName = "status.nodeName.replicatedVolume"
+
+// RegisterLLVByReplicatedVolumeNodeName registers the index used to wait for backing LV deletion.
+func RegisterLLVByReplicatedVolumeNodeName(mgr manager.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &snc.LVMLogicalVolume{},
+		IndexFieldLLVByReplicatedVolumeNodeName, ExtractLLVReplicatedVolumeNodeName); err != nil {
+		return fmt.Errorf("index LVMLogicalVolume by replicated volume node: %w", err)
+	}
+	return nil
+}
+
+// ExtractLLVReplicatedVolumeNodeName returns the actual LV node only for volume-labelled LLVs.
+func ExtractLLVReplicatedVolumeNodeName(obj client.Object) []string {
+	llv, ok := obj.(*snc.LVMLogicalVolume)
+	if !ok || llv == nil || llv.Status == nil || llv.Status.NodeName == "" || !obju.HasLabel(llv, v1alpha1.ReplicatedVolumeLabelKey) {
+		return nil
+	}
+	return []string{llv.Status.NodeName}
 }

@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	nodecontroller "github.com/deckhouse/sds-replicated-volume/images/controller/internal/controllers/node_controller"
+	rnecontroller "github.com/deckhouse/sds-replicated-volume/images/controller/internal/controllers/rne_controller"
 	rsccontroller "github.com/deckhouse/sds-replicated-volume/images/controller/internal/controllers/rsc_controller"
 	rspcontroller "github.com/deckhouse/sds-replicated-volume/images/controller/internal/controllers/rsp_controller"
 	rvcontroller "github.com/deckhouse/sds-replicated-volume/images/controller/internal/controllers/rv_controller"
@@ -62,6 +63,7 @@ func BuildAll(mgr manager.Manager) error {
 		{name: nodecontroller.NodeControllerName, build: nodecontroller.BuildController},
 		{name: rspcontroller.RSPControllerName, build: rspcontroller.BuildController},
 		{name: rvrcontroller.RVRControllerName, build: rvrcontroller.BuildController},
+		{name: rnecontroller.RNEControllerName, build: rnecontroller.BuildController},
 	}
 
 	for _, b := range builders {

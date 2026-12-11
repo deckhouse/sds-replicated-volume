@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,7 +35,8 @@ import (
 //
 
 // reconcilePlacementConditions is the SINGLE writer of the Scheduled and SatisfyEligibleNodes
-// conditions and of status.eligibleNodesViolations. Both conditions answer placement questions —
+// conditions, status.eligibleNodesViolations and status.evictionBlockers. Both conditions answer
+// placement questions —
 // "did every replica get a node?" and "is every replica on a node it is allowed to be on?" — and
 // share the same inputs, so they are computed together.
 //
@@ -49,18 +51,29 @@ func (r *Reconciler) reconcilePlacementConditions(
 	ctx context.Context,
 	rv *v1alpha1.ReplicatedVolume,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	rvas []*v1alpha1.ReplicatedVolumeAttachment,
 	rsp *rspView,
 	evacuation evacuationView,
+	liveEvictionNodes map[string]struct{},
 ) (outcome flow.ReconcileOutcome) {
 	rf := flow.BeginReconcile(ctx, "placement-conditions")
 	defer rf.OnEnd(&outcome)
 
 	scheduled := computeScheduledReport(rv, rvrs)
-	satisfyEligibleNodes := computeSatisfyEligibleNodesReport(rv, rvrs, rsp, evacuation)
+	var reportEviction evictionReport
+	if rv.DeletionTimestamp == nil && rv.Status.Configuration != nil && rsp != nil {
+		if len(rv.Status.EvictionMoves) > 0 || len(computeActualEvictees(rv, rvrs, rsp, liveEvictionNodes)) > 0 {
+			_, _, reportEviction = computeTargetLayoutAction(rv, rvrs, rvas, rsp, liveEvictionNodes)
+		}
+	}
+	satisfyEligibleNodes := computeSatisfyEligibleNodesReport(rv, reportEviction, rvrs, rsp, evacuation)
+	// Complete the locally owned blocker list before apply clones it into RV status.
+	computeEvacuationHandoffReport(rv, rvrs, evacuation, &satisfyEligibleNodes)
 
 	changed := applyScheduledCond(rv, scheduled)
 	changed = applySatisfyEligibleNodesCond(rv, satisfyEligibleNodes) || changed
 	changed = applyEligibleNodesViolations(rv, satisfyEligibleNodes) || changed
+	changed = applyEvictionBlockers(rv, satisfyEligibleNodes) || changed
 
 	return rf.Continue().ReportChangedIf(changed)
 }
@@ -68,6 +81,47 @@ func (r *Reconciler) reconcilePlacementConditions(
 // ──────────────────────────────────────────────────────────────────────────────
 // Reports
 //
+
+// computeEvacuationHandoffReport completes the caller-owned placement report with
+// actual handoffs. Handoff wins for the same replica regardless of the condition's
+// verdict. The output accumulator owns its blockers; final sorting happens here.
+func computeEvacuationHandoffReport(
+	rv *v1alpha1.ReplicatedVolume,
+	rvrs []*v1alpha1.ReplicatedVolumeReplica,
+	evacuation evacuationView,
+	out *satisfyEligibleNodesReport,
+) {
+	if !out.present {
+		return
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(evacuation.evacuees)), computeActualEvacuatedReplicaNames(rv))
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		rvr := findRVRByName(rvrs, name)
+		if rvr == nil {
+			continue
+		}
+		message := evacuation.handoffMessages[name]
+		if message == "" {
+			message = fmt.Sprintf("replica %s was already removed from datamesh by evacuation from node %s; waiting for RVR cleanup", name, rvr.Spec.NodeName)
+		}
+		if out.message != "" {
+			message += "; " + out.message
+		}
+		blocker := v1alpha1.ReplicatedVolumeEvictionBlocker{
+			ReplicaName: name, Reason: v1alpha1.EvictionBlockReasonHandedOffToEvacuation,
+			Message: v1alpha1.TruncateEvictionMessage(message),
+		}
+		if existing := v1alpha1.FindEvictionBlockerIn(out.blockers, name); existing != nil {
+			*existing = blocker
+		} else {
+			out.blockers = append(out.blockers, blocker)
+		}
+	}
+	slices.SortFunc(out.blockers, func(a, b v1alpha1.ReplicatedVolumeEvictionBlocker) int {
+		return cmp.Compare(a.ReplicaName, b.ReplicaName)
+	})
+}
 
 // scheduledReport is the computed Scheduled condition report: whether every replica that needs a
 // placement has one. present=false means the condition must not be touched this pass (deletion
@@ -80,15 +134,16 @@ type scheduledReport struct {
 }
 
 // satisfyEligibleNodesReport is the computed SatisfyEligibleNodes condition report together with
-// the per-replica violations that back it. Both land in the status patch domain and are always
-// written as a pair: the condition is the verdict, violations is the inventory behind it.
-// present=false means neither must be touched this pass.
+// its per-replica placement violations and eviction blockers or handoffs. All three land in the
+// same status patch; handoffs are reported independently of the placement verdict.
+// present=false freezes all three.
 type satisfyEligibleNodesReport struct {
 	present    bool
 	status     metav1.ConditionStatus
 	reason     string
 	message    string
 	violations []v1alpha1.ReplicatedVolumeEligibleNodesViolation
+	blockers   []v1alpha1.ReplicatedVolumeEvictionBlocker
 }
 
 // placementOffender pairs a published violation with the explanation behind it. The explanation
@@ -294,10 +349,11 @@ func computeSchedulingVerdict(rvr *v1alpha1.ReplicatedVolumeReplica) (scheduling
 //  4. Evacuated replica in RV status
 //     awaiting replacement       → False / ConflictResolutionInProgress
 //  5. Evacuee blocked by a guard  → False / ConflictResolutionBlocked
-//  6. An offender is being
+//  6. Evictee or retiring move   → False / EvictionInProgress or EvictionBlocked
+//  7. An offender is being
 //     removed                    → False / ConflictResolutionInProgress
-//  7. No violations              → True / SatisfyEligibleNodes
-//  8. Violations, no repair      → False / InConflictWithEligibleNodes
+//  8. No violations              → True / SatisfyEligibleNodes
+//  9. Violations, no repair      → False / InConflictWithEligibleNodes
 //
 // Rules 1-3 report absent rather than Unknown, deliberately. The condition has no Unknown reason,
 // and rsc_controller counts every volume whose condition is present and not True as a placement
@@ -314,9 +370,14 @@ func computeSchedulingVerdict(rvr *v1alpha1.ReplicatedVolumeReplica) (scheduling
 //     three voters in one zone. Only the volume sees all the zones at once, which is why the
 //     reason NodeTopologyMismatch exists at this level and has no replica-level counterpart.
 //
+// Rule 6 uses the eviction report supplied by the calling Reconcile method. It follows
+// evacuation so a dead-node repair stays visible, and precedes generic removals and success
+// because Evicting nodes remain eligible. Other violations are appended as in rule 4.
+//
 // It is a pure read-only computation: it MUST NOT mutate rv, rvrs or rsp.
 func computeSatisfyEligibleNodesReport(
 	rv *v1alpha1.ReplicatedVolume,
+	progress evictionReport,
 	rvrs []*v1alpha1.ReplicatedVolumeReplica,
 	rsp *rspView,
 	evacuation evacuationView,
@@ -420,7 +481,19 @@ func computeSatisfyEligibleNodesReport(
 		}
 	}
 
-	// 6. One of the offending members is already being taken out.
+	// 6. Planned eviction follows evacuation (4–5): a dead-node repair must stay visible.
+	// Reuse the convergence decision, including its guards and scheduling verdict.
+	if progress.reason != "" {
+		if message != "" {
+			progress.message += "; " + message
+		}
+		return satisfyEligibleNodesReport{
+			present: true, status: metav1.ConditionFalse,
+			reason: progress.reason, message: progress.message, violations: violations, blockers: progress.blockers,
+		}
+	}
+
+	// 7. One of the offending members is already being taken out.
 	if hasActiveConflictResolutionTransition(rv, offenders) {
 		return satisfyEligibleNodesReport{
 			present:    true,
@@ -431,7 +504,7 @@ func computeSatisfyEligibleNodesReport(
 		}
 	}
 
-	// 7. The success count includes only the members whose placement was judged.
+	// 8. The success count includes only the members whose placement was judged.
 	if len(offenders) == 0 {
 		message := fmt.Sprintf("All %d datamesh members are on eligible nodes", judged)
 		switch {
@@ -448,7 +521,7 @@ func computeSatisfyEligibleNodesReport(
 		}
 	}
 
-	// 8. Conflict with nothing resolving it.
+	// 9. Conflict with nothing resolving it.
 	return satisfyEligibleNodesReport{
 		present:    true,
 		status:     metav1.ConditionFalse,
@@ -757,6 +830,16 @@ func applyEligibleNodesViolations(rv *v1alpha1.ReplicatedVolume, report satisfyE
 	}
 	// Cloned so the published status does not alias the report.
 	rv.Status.EligibleNodesViolations = slices.Clone(report.violations)
+	return true
+}
+
+// applyEvictionBlockers publishes the eviction inventory in the same status patch as
+// SatisfyEligibleNodes. An absent report leaves it untouched. Handoffs may accompany any verdict.
+func applyEvictionBlockers(rv *v1alpha1.ReplicatedVolume, report satisfyEligibleNodesReport) bool {
+	if !report.present || slices.Equal(rv.Status.EvictionBlockers, report.blockers) {
+		return false
+	}
+	rv.Status.EvictionBlockers = slices.Clone(report.blockers)
 	return true
 }
 

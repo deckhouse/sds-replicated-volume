@@ -64,6 +64,11 @@ target GMDR (a degraded subject is not subtracted); voter count must exceed the 
 P5 prefers non-UpToDate copies, then the lexicographically last name, and excludes active RVAs.
 It waits for an existing deletion or orphan cleanup before selecting another copy.
 
+`DiskfulToAccessReadiness` and `TieBreakerToAccessReadiness` check demotion safety using
+the same guard lists as `d-to-a/v1`, `d-to-a-q-down/v1`, and `tb-to-a/v1`; D voter parity
+remains dispatch-selected. See [Planned node eviction](../README.md#planned-node-eviction)
+for the attached-evictee policy.
+
 A pending deletion at matching D counts is `MembershipLayoutConverged=False/CannotConverge`,
 with the replica name and datamesh blocked message: reverting the configuration does not cancel
 Kubernetes deletion. Restore the smaller configuration, or add a replacement while that specific
@@ -735,6 +740,13 @@ conflicting transition to finish.
 For the complete list of transitions, their preconditions, step structures,
 confirm rules, and parallelism constraints, see
 [TRANSITIONS.md](TRANSITIONS.md).
+
+### Node eligibility guard
+
+`guardNodeEligible`, shared by all AddReplica plans and `tb-to-d/v2`, requires the node to be
+present in RSP eligible nodes. On an `Evicting` node it also blocks every target type except
+Access, with `node <name> is being evicted (ReplicatedNodeEviction)`. The target type comes from
+the membership request; a missing request does not get the Access exception.
 
 ---
 

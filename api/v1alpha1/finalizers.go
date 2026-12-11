@@ -22,6 +22,9 @@ const RSCControllerFinalizer = "sds-replicated-volume.deckhouse.io/rsc-controlle
 
 const RSCControllerFinalizerLegacy = "replicatedstorageclass.storage.deckhouse.io"
 
+// RNEControllerFinalizer retains an eviction request until cancellation clears its move markers.
+const RNEControllerFinalizer = "sds-replicated-volume.deckhouse.io/rne-controller"
+
 const RVControllerFinalizer = "sds-replicated-volume.deckhouse.io/rv-controller"
 
 const RVRControllerFinalizer = "sds-replicated-volume.deckhouse.io/rvr-controller"

@@ -755,7 +755,7 @@ var _ = Describe("configuration rollout budget", func() {
 			Expect(computeActualRolloutRole(rv, "", intended, generation)).To(Equal(rolloutRoleActive),
 				"a volume that has not reported on its layout keeps its slot")
 
-			Expect(NewReconciler(nil, nil).reconcileLayoutStatus(ctx, rv, rvrs, nil).Error()).
+			Expect(NewReconciler(nil, nil).reconcileLayoutStatus(ctx, rv, rvrs, nil, nil, nil).Error()).
 				NotTo(HaveOccurred())
 
 			Expect(computeActualRolloutRole(rv, "", intended, generation)).To(Equal(rolloutRoleConverged))

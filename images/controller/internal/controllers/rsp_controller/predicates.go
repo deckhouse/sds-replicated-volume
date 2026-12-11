@@ -229,3 +229,19 @@ func isPodReady(pod *corev1.Pod) bool {
 	}
 	return false
 }
+
+// rnePredicates reacts to eviction creation, removal, and cancellation.
+// The immutable spec and status changes do not require pool reconciliation.
+func rnePredicates() []predicate.Predicate {
+	return []predicate.Predicate{
+		predicate.Funcs{
+			UpdateFunc: func(e event.TypedUpdateEvent[client.Object]) bool {
+				if e.ObjectOld == nil || e.ObjectNew == nil {
+					return true
+				}
+				return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+			},
+			GenericFunc: func(_ event.TypedGenericEvent[client.Object]) bool { return false },
+		},
+	}
+}

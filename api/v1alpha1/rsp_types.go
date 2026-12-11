@@ -258,6 +258,10 @@ type ReplicatedStoragePoolEligibleNode struct {
 	LVMVolumeGroups []ReplicatedStoragePoolEligibleNodeLVMVolumeGroup `json:"lvmVolumeGroups,omitempty"`
 	// Unschedulable indicates whether new volumes should not be scheduled to this node.
 	Unschedulable bool `json:"unschedulable"`
+	// Evicting indicates that a ReplicatedNodeEviction requests eviction of this node.
+	// New data and voting replicas (Diskful, LiminalDiskful, TieBreaker, ShadowDiskful)
+	// cannot be placed here; Access replicas are allowed. The node remains eligible.
+	Evicting bool `json:"evicting"`
 	// NodeReady indicates whether the Kubernetes node is ready.
 	NodeReady bool `json:"nodeReady"`
 	// AgentReady indicates whether the sds-replicated-volume agent on this node is ready.

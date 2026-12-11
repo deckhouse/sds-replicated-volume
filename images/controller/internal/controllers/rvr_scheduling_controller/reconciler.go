@@ -652,6 +652,14 @@ func (r *Reconciler) reconcileOneRVRScheduling(
 		return e
 	})
 
+	// Exclude nodes under eviction, including when only the LVG remains to be assigned.
+	p = WithPredicate(p, "node evicting", logger, func(e *CandidateEntry) *CandidateEntry {
+		if e.Node.Evicting {
+			return nil
+		}
+		return e
+	})
+
 	// Exclude LVGs that are unschedulable or not ready (Diskful only).
 	if isDiskful {
 		p = WithPredicate(p, "LVG not ready", logger, func(e *CandidateEntry) *CandidateEntry {

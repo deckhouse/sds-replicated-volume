@@ -424,9 +424,159 @@ var _ = Describe("Scheduled condition", func() {
 
 var _ = Describe("SatisfyEligibleNodes condition", func() {
 	Describe("computeSatisfyEligibleNodesReport", func() {
+		It("reports eviction before the replacement exists", func() {
+			f := newEvictionFixture(0, 0, 1)
+			rsp := placementTestRSP(nil, f.rsp.Status.EligibleNodes...)
+			_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, rsp, map[string]struct{}{"node-0": {}})
+			report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, rsp, evacuationView{})
+			Expect(report.present).To(BeTrue())
+			Expect(report.status).To(Equal(metav1.ConditionFalse))
+			Expect(report.reason).To(Equal("EvictionInProgress"))
+			Expect(report.message).To(ContainSubstring("rv-1-0"))
+			Expect(report.message).To(ContainSubstring("node-0"))
+			Expect(report.message).To(ContainSubstring("before replacement creation"))
+			Expect(report.message).To(ContainSubstring("UpToDate voters"))
+		})
+
+		It("does not keep a completed move in conflict while its marker is stale", func() {
+			f := newEvictionFixture(0, 1, 3)
+			f.rv.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "rv-1-0", NodeName: "node-0", ReplacementName: "rv-1-2"}}
+			f.rv.Status.Datamesh.Members = f.rv.Status.Datamesh.Members[1:]
+			f.rvrs = f.rvrs[1:]
+			_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), map[string]struct{}{"node-0": {}})
+			report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), evacuationView{})
+			Expect(report.status).To(Equal(metav1.ConditionTrue))
+			Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonSatisfyEligibleNodes))
+		})
+
+		DescribeTable("keeps evacuation visible ahead of eviction and preserves other violations", func(replacing bool) {
+			f := newEvictionFixture(0, 1, 3)
+			withEligibleCond(f.rvrs[1], metav1.ConditionFalse, v1alpha1.ReplicatedVolumeReplicaCondSatisfyEligibleNodesReasonNodeMismatch)
+			evacuation := evacuationView{candidate: "rv-1-1", blocked: "guard refused"}
+			want := v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked
+			if replacing {
+				f.rv.Status.EvacuatedReplicas = []string{"rv-1-9"}
+				want = v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress
+			}
+			_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), map[string]struct{}{"node-0": {}})
+			report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), evacuation)
+			Expect(report.reason).To(Equal(want))
+			Expect(report.message).To(ContainSubstring("; 1/3 members"))
+			Expect(report.violations).To(HaveLen(1))
+			Expect(report.violations[0].ReplicaName).To(Equal("rv-1-1"))
+		}, Entry("evacuation replacement", true), Entry("blocked evacuation", false))
+
+		It("appends other eligibility violations to eviction progress", func() {
+			f := newEvictionFixture(0, 1, 2)
+			withEligibleCond(f.rvrs[1], metav1.ConditionFalse, v1alpha1.ReplicatedVolumeReplicaCondSatisfyEligibleNodesReasonNodeMismatch)
+			_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), map[string]struct{}{"node-0": {}})
+			report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), evacuationView{})
+			Expect(report.reason).To(Equal("EvictionInProgress"))
+			Expect(report.message).To(ContainSubstring("; 1/2 members"))
+			Expect(report.message).To(ContainSubstring("NodeMismatch detail"))
+			Expect(report.violations).To(HaveLen(1))
+		})
+
+		DescribeTable("uses only current replacement scheduling verdicts", func(status metav1.ConditionStatus, reason string, stale bool, want string) {
+			f := newEvictionFixture(0, 1, 3)
+			f.rv.Status.Datamesh.Members = f.rv.Status.Datamesh.Members[:2]
+			f.rv.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "rv-1-0", NodeName: "node-0", ReplacementName: "rv-1-2"}}
+			withScheduledCond(f.rvrs[2], status, reason)
+			if stale {
+				f.rvrs[2].Generation++
+			}
+			_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, nil, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), map[string]struct{}{"node-0": {}})
+			report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, placementTestRSP(nil, f.rsp.Status.EligibleNodes...), evacuationView{})
+			Expect(report.reason).To(Equal(want))
+			if !stale {
+				Expect(report.message).To(ContainSubstring("rv-1-2"))
+			}
+		},
+			Entry("scheduler failure", metav1.ConditionFalse, v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed, false, "EvictionBlocked"),
+			Entry("resync limiter", metav1.ConditionUnknown, v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForResyncSlot, false, "EvictionBlocked"),
+			Entry("stale failure", metav1.ConditionFalse, v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed, true, "EvictionInProgress"),
+			Entry("stale limiter", metav1.ConditionUnknown, v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForResyncSlot, true, "EvictionInProgress"),
+		)
+
+		DescribeTable("reports the shared eviction verdict",
+			func(change func(*evacuationFixture), wantReason, detail string) {
+				f := newEvictionFixture(0, 1, 3)
+				f.rv.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "rv-1-0", NodeName: "node-0", ReplacementName: "rv-1-2"}}
+				change(&f)
+				rsp := placementTestRSP(nil, f.rsp.Status.EligibleNodes...)
+				_, _, reportEviction := computeTargetLayoutAction(f.rv, f.rvrs, f.rvas, rsp, map[string]struct{}{"node-0": {}})
+				report := computeSatisfyEligibleNodesReport(f.rv, reportEviction, f.rvrs, rsp, evacuationView{})
+				Expect(report.reason).To(Equal(wantReason))
+				Expect(report.status).To(Equal(metav1.ConditionFalse))
+				Expect(report.message).To(ContainSubstring(detail))
+				Expect(report.message).To(ContainSubstring("rv-1-0"))
+				Expect(report.message).To(ContainSubstring("node-0"))
+				if len(f.rv.Status.EvictionMoves) > 0 {
+					Expect(report.message).To(ContainSubstring("rv-1-2"))
+				}
+			},
+			Entry("replacement in the Access vestibule", func(f *evacuationFixture) {
+				f.rv.Status.Datamesh.Members[2].Type = v1alpha1.DatameshMemberTypeAccess
+			}, "EvictionInProgress", "retype to diskful pending"),
+			Entry("unclaimed diskful creation ahead of the move", func(f *evacuationFixture) {
+				f.rv.Status.EvictionMoves = nil
+				f.rv.Status.Datamesh.Members = f.rv.Status.Datamesh.Members[:2]
+			}, "EvictionBlocked", "creation pending"),
+			Entry("replacement syncing", func(f *evacuationFixture) {
+				f.rvrs[2].Status.BackingVolume.State = v1alpha1.DiskStateInconsistent
+			}, "EvictionInProgress", "UpToDate"),
+			Entry("ready to remove the evictee", func(_ *evacuationFixture) {}, "EvictionInProgress", "removing evictee"),
+			Entry("attached evictee", func(f *evacuationFixture) {
+				f.rv.Status.Datamesh.Members[0].Attached = true
+			}, "EvictionInProgress", "demoting attached evictee rv-1-0 to Access"),
+			Entry("active attachment before member status", func(f *evacuationFixture) {
+				f.rvas = []*v1alpha1.ReplicatedVolumeAttachment{{Spec: v1alpha1.ReplicatedVolumeAttachmentSpec{NodeName: "node-0"}}}
+			}, "EvictionInProgress", "demoting attached evictee rv-1-0 to Access"),
+			Entry("diskful deficit", func(f *evacuationFixture) {
+				f.rv.Status.Configuration.FailuresToTolerate = 1
+				f.rv.Status.Datamesh.Members = f.rv.Status.Datamesh.Members[:2]
+			}, "EvictionBlocked", "creation pending"),
+			Entry("tie-breaker deficit", func(f *evacuationFixture) {
+				f.rv.Status.Configuration.FailuresToTolerate = 1
+				f.rv.Status.Configuration.GuaranteedMinimumDataRedundancy = 0
+			}, "EvictionBlocked", "tie-breaker"),
+			Entry("unrelated layout transition", func(f *evacuationFixture) {
+				f.rv.Status.DatameshTransitions = []v1alpha1.ReplicatedVolumeDatameshTransition{{
+					Type:        v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica,
+					ReplicaName: "rv-1-9", ReplicaType: v1alpha1.ReplicaTypeDiskful,
+				}}
+			}, "EvictionBlocked", "transition"),
+			Entry("replacement add transition", func(f *evacuationFixture) {
+				f.rv.Status.DatameshTransitions = []v1alpha1.ReplicatedVolumeDatameshTransition{{
+					Type:        v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica,
+					ReplicaName: "rv-1-2", ReplicaType: v1alpha1.ReplicaTypeDiskful,
+				}}
+			}, "EvictionInProgress", "transition"),
+			Entry("own and foreign transitions", func(f *evacuationFixture) {
+				f.rv.Status.DatameshTransitions = []v1alpha1.ReplicatedVolumeDatameshTransition{
+					{Type: v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica, ReplicaName: "rv-1-2", ReplicaType: v1alpha1.ReplicaTypeDiskful},
+					{Type: v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica, ReplicaName: "rv-1-9", ReplicaType: v1alpha1.ReplicaTypeTieBreaker},
+				}
+			}, "EvictionBlocked", "transition"),
+			Entry("retiring the evictee", func(f *evacuationFixture) {
+				f.rvrs[0].DeletionTimestamp = new(metav1.Now())
+			}, "EvictionInProgress", "terminating"),
+			Entry("foreign transition while the evictee is retiring", func(f *evacuationFixture) {
+				f.rvrs[0].DeletionTimestamp = new(metav1.Now())
+				f.rv.Status.DatameshTransitions = []v1alpha1.ReplicatedVolumeDatameshTransition{{
+					Type:        v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica,
+					ReplicaName: "rv-1-9", ReplicaType: v1alpha1.ReplicaTypeDiskful,
+				}}
+			}, "EvictionBlocked", "terminating"),
+			Entry("backing resources still being removed", func(f *evacuationFixture) {
+				f.rvrs[0].DeletionTimestamp = new(metav1.Now())
+				f.rv.Status.Datamesh.Members = f.rv.Status.Datamesh.Members[1:]
+			}, "EvictionInProgress", "backing resources"),
+		)
+
 		DescribeTable("leaves the condition and the violations untouched",
 			func(rv *v1alpha1.ReplicatedVolume, rsp *rspView) {
-				Expect(computeSatisfyEligibleNodesReport(rv, nil, rsp, evacuationView{})).
+				Expect(computeSatisfyEligibleNodesReport(rv, evictionReport{}, nil, rsp, evacuationView{})).
 					To(Equal(satisfyEligibleNodesReport{}))
 			},
 
@@ -455,13 +605,13 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				wantStatus metav1.ConditionStatus,
 				wantReason string,
 			) {
-				report := computeSatisfyEligibleNodesReport(rv, rvrs, rsp, evacuationView{})
+				report := computeSatisfyEligibleNodesReport(rv, evictionReport{}, rvrs, rsp, evacuationView{})
 				Expect(report.present).To(BeTrue())
 				Expect(report.status).To(Equal(wantStatus))
 				Expect(report.reason).To(Equal(wantReason))
 			},
 
-			// Rule 4.
+			// Rule 8.
 			Entry("every member where it belongs",
 				newPlacementTestRV(v1alpha1.TopologyTransZonal,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
@@ -472,7 +622,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionTrue,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonSatisfyEligibleNodes),
 
-			// Rule 4: a volume with no members has nothing misplaced.
+			// Rule 8: a volume with no members has nothing misplaced.
 			Entry("no members yet",
 				newPlacementTestRV(v1alpha1.TopologyTransZonal),
 				nil,
@@ -480,7 +630,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionTrue,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonSatisfyEligibleNodes),
 
-			// Rule 6.
+			// Rule 9.
 			Entry("replica on a node the pool does not allow",
 				newPlacementTestRV(v1alpha1.TopologyIgnored,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0")),
@@ -493,7 +643,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionFalse,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes),
 
-			// Rule 6.
+			// Rule 9.
 			Entry("replica on a volume group the pool does not allow",
 				newPlacementTestRV(v1alpha1.TopologyIgnored,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0")),
@@ -506,7 +656,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionFalse,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes),
 
-			// Rule 6.
+			// Rule 9.
 			Entry("replica on a thin pool the pool does not allow",
 				newPlacementTestRV(v1alpha1.TopologyIgnored,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0")),
@@ -574,7 +724,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionTrue,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonSatisfyEligibleNodes),
 
-			// Rule 5: the offending member itself is being taken out.
+			// Rule 7: the offending member itself is being taken out.
 			Entry("offender being removed by RemoveReplica",
 				withReplicaTransition(
 					newPlacementTestRV(v1alpha1.TopologyIgnored,
@@ -589,7 +739,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				metav1.ConditionFalse,
 				v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress),
 
-			// Rule 5: the emergency path counts too.
+			// Rule 7: the emergency path counts too.
 			Entry("offender being removed by ForceRemoveReplica",
 				withReplicaTransition(
 					newPlacementTestRV(v1alpha1.TopologyIgnored,
@@ -659,7 +809,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				rsp *rspView,
 				wantOffenders []string,
 			) {
-				report := computeSatisfyEligibleNodesReport(rv, rvrs, rsp, evacuationView{})
+				report := computeSatisfyEligibleNodesReport(rv, evictionReport{}, rvrs, rsp, evacuationView{})
 
 				names := make([]string, 0, len(report.violations))
 				for _, v := range report.violations {
@@ -899,6 +1049,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 					placementTestMember("rv-2", v1alpha1.DatameshMemberTypeDiskful, "n2"),
 					placementTestMember("rv-3", v1alpha1.DatameshMemberTypeDiskful, "n3"),
 					placementTestMember("rv-4", v1alpha1.DatameshMemberTypeDiskful, "n4")),
+				evictionReport{},
 				nil,
 				placementTestRSP([]string{"zone-a", "zone-b", "zone-c"},
 					placementTestNode("n0", "zone-a"),
@@ -924,6 +1075,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				newPlacementTestRV(v1alpha1.TopologyZonal,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
 					placementTestMember("rv-1", v1alpha1.DatameshMemberTypeDiskful, "n1")),
+				evictionReport{},
 				nil,
 				placementTestRSP([]string{"zone-a"},
 					placementTestNode("n0", "zone-a"),
@@ -940,6 +1092,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
 					placementTestMember("rv-1", v1alpha1.DatameshMemberTypeDiskful, "n1"),
 					placementTestMember("rv-2", v1alpha1.DatameshMemberTypeDiskful, "n2")),
+				evictionReport{},
 				nil,
 				placementTestRSP([]string{"zone-a", "zone-b"},
 					placementTestNode("n0", "zone-a"),
@@ -958,6 +1111,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				newPlacementTestRV(v1alpha1.TopologyIgnored,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
 					placementTestMember("rv-1", v1alpha1.DatameshMemberTypeAccess, "n1")),
+				evictionReport{},
 				[]*v1alpha1.ReplicatedVolumeReplica{
 					withEligibleCond(placementTestRVR("rv-0", v1alpha1.ReplicaTypeDiskful),
 						metav1.ConditionFalse,
@@ -973,6 +1127,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 			report := computeSatisfyEligibleNodesReport(
 				newPlacementTestRV(v1alpha1.TopologyIgnored,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeAccess, "n0")),
+				evictionReport{},
 				nil,
 				placementTestRSP(nil), evacuationView{})
 
@@ -985,7 +1140,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 			// "All 0 datamesh members are on eligible nodes" is true and useless; a volume
 			// whose datamesh is still empty should say that instead.
 			report := computeSatisfyEligibleNodesReport(
-				newPlacementTestRV(v1alpha1.TopologyTransZonal), nil, placementTestRSP([]string{"zone-a"}), evacuationView{})
+				newPlacementTestRV(v1alpha1.TopologyTransZonal), evictionReport{}, nil, placementTestRSP([]string{"zone-a"}), evacuationView{})
 
 			Expect(report.status).To(Equal(metav1.ConditionTrue))
 			Expect(report.message).To(Equal("Datamesh has no members yet"))
@@ -999,6 +1154,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 				newPlacementTestRV(v1alpha1.TopologyTransZonal,
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
 					placementTestMember("rv-1", v1alpha1.DatameshMemberTypeDiskful, "n1")),
+				evictionReport{},
 				[]*v1alpha1.ReplicatedVolumeReplica{
 					satisfiedRVR("rv-0"),
 					withEligibleCond(placementTestRVR("rv-1", v1alpha1.ReplicaTypeDiskful),
@@ -1031,6 +1187,7 @@ var _ = Describe("SatisfyEligibleNodes condition", func() {
 					placementTestMember("rv-2", v1alpha1.DatameshMemberTypeDiskful, "n2"),
 					placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0"),
 					placementTestMember("rv-1", v1alpha1.DatameshMemberTypeDiskful, "n1")),
+				evictionReport{},
 				[]*v1alpha1.ReplicatedVolumeReplica{
 					withEligibleCond(placementTestRVR("rv-2", v1alpha1.ReplicaTypeDiskful),
 						metav1.ConditionFalse,
@@ -1193,7 +1350,7 @@ var _ = Describe("reconcilePlacementConditions", func() {
 		rsp := placementTestRSP([]string{"zone-a", "zone-b"},
 			placementTestNode("n0", "zone-a"), placementTestNode("n1", "zone-b"))
 
-		outcome := r.reconcilePlacementConditions(ctx, rv, rvrs, rsp, evacuationView{})
+		outcome := r.reconcilePlacementConditions(ctx, rv, rvrs, nil, rsp, evacuationView{}, nil)
 
 		Expect(outcome.Error()).To(BeNil())
 		Expect(outcome.DidChange()).To(BeTrue())
@@ -1207,7 +1364,7 @@ var _ = Describe("reconcilePlacementConditions", func() {
 	})
 
 	It("touches nothing and reports no change for a deleting volume", func(ctx SpecContext) {
-		// Deletion freezes all three at once, and the pass must stay silent: reporting a change
+		// Deletion freezes all reports at once, and the pass must stay silent: reporting a change
 		// here would make the reconciler patch the status of every deleting volume forever.
 		rv := withDeletionTimestamp(newPlacementTestRV(v1alpha1.TopologyIgnored,
 			placementTestMember("rv-0", v1alpha1.DatameshMemberTypeDiskful, "n0")))
@@ -1220,9 +1377,12 @@ var _ = Describe("reconcilePlacementConditions", func() {
 		applySatisfyEligibleNodesCond(rv, satisfyEligibleNodesReport{
 			present: true,
 			status:  metav1.ConditionFalse,
-			reason:  v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonInConflictWithEligibleNodes,
-			message: "1/1 members are not on eligible nodes",
+			reason:  v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked,
+			message: "waiting for eviction guard",
 		})
+		rv.Status.EvictionBlockers = []v1alpha1.ReplicatedVolumeEvictionBlocker{{
+			ReplicaName: "rv-0", Reason: v1alpha1.EvictionBlockReasonGuardBlocked, Message: "waiting for eviction guard",
+		}}
 		rv.Status.EligibleNodesViolations = []v1alpha1.ReplicatedVolumeEligibleNodesViolation{{
 			NodeName:    "n0",
 			ReplicaName: "rv-0",
@@ -1230,7 +1390,7 @@ var _ = Describe("reconcilePlacementConditions", func() {
 		}}
 		before := rv.DeepCopy()
 
-		outcome := r.reconcilePlacementConditions(ctx, rv, nil, placementTestRSP(nil), evacuationView{})
+		outcome := r.reconcilePlacementConditions(ctx, rv, nil, nil, placementTestRSP(nil), evacuationView{}, nil)
 
 		Expect(outcome.Error()).To(BeNil())
 		Expect(outcome.DidChange()).To(BeFalse())

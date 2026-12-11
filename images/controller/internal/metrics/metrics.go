@@ -47,6 +47,7 @@ const (
 	LabelReason            = "reason"
 	LabelCondition         = "condition"
 	LabelStatus            = "status"
+	LabelState             = "state"
 	LabelKind              = "kind"
 )
 

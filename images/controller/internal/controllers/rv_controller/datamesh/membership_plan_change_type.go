@@ -63,8 +63,7 @@ func registerChangeTypePlans(
 		Group(v1alpha1.ReplicatedVolumeDatameshTransitionGroupNonVotingMembership).
 		Init(setReplicaFromToType(v1alpha1.ReplicaTypeTieBreaker, v1alpha1.ReplicaTypeAccess)).
 		DisplayName("Changing replica type").
-		Guards(guardVolumeAccessNotLocal).
-		Guards(loseTBGuards...).
+		Guards(tieBreakerToAccessGuards...).
 		Steps(
 			mrStep("TB → A",
 				setType(v1alpha1.DatameshMemberTypeAccess),
@@ -448,8 +447,8 @@ func registerChangeTypePlans(
 		Group(v1alpha1.ReplicatedVolumeDatameshTransitionGroupVotingMembership).
 		Init(setReplicaFromToType(v1alpha1.ReplicaTypeDiskful, v1alpha1.ReplicaTypeAccess)).
 		DisplayName("Changing replica type").
-		Guards(loseVoterGuards...).
-		Guards(guardVolumeAccessNotLocal, guardVotersOdd).
+		Guards(diskfulToAccessGuards...).
+		Guards(guardVotersOdd).
 		Steps(
 			mrStep("D → D∅",
 				setType(v1alpha1.DatameshMemberTypeLiminalDiskful),
@@ -473,8 +472,8 @@ func registerChangeTypePlans(
 		Group(v1alpha1.ReplicatedVolumeDatameshTransitionGroupVotingMembership).
 		Init(setReplicaFromToType(v1alpha1.ReplicaTypeDiskful, v1alpha1.ReplicaTypeAccess)).
 		DisplayName("Changing replica type").
-		Guards(loseVoterGuards...).
-		Guards(guardVolumeAccessNotLocal, guardVotersEven).
+		Guards(diskfulToAccessGuards...).
+		Guards(guardVotersEven).
 		Steps(
 			mrStep("D → D∅",
 				setType(v1alpha1.DatameshMemberTypeLiminalDiskful),

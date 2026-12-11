@@ -75,6 +75,8 @@ func newClientBuilder(scheme *runtime.Scheme) *fake.ClientBuilder {
 	b = testhelpers.WithRVAByReplicatedVolumeNameIndex(b)
 	b = testhelpers.WithRVRByReplicatedVolumeNameIndex(b)
 	b = testhelpers.WithRVByReplicatedStorageClassNameIndex(b)
+	b = testhelpers.WithRVByEvictionMoveNodeNameIndex(b)
+	b = testhelpers.WithRVRByNodeNameIndex(b)
 	return b
 }
 
@@ -4488,7 +4490,7 @@ func layoutRVRs(members []v1alpha1.DatameshMember) []*v1alpha1.ReplicatedVolumeR
 // layoutReportOf computes the layout report for rv, deriving matching RVRs from its members and
 // assuming no attachments. Used by computeLayoutReport tests where RVR intent mirrors the members.
 func layoutReportOf(rv *v1alpha1.ReplicatedVolume) layoutReport {
-	return computeLayoutReport(rv, layoutRVRs(rv.Status.Datamesh.Members), nil)
+	return computeLayoutReport(rv, layoutRVRs(rv.Status.Datamesh.Members), nil, nil, nil)
 }
 
 // layoutRV builds an RV with the given intended config (FTT/GMDR), actual members and,
@@ -4782,7 +4784,7 @@ var _ = Describe("reconcileLayoutStatus", func() {
 		// A surplus copy without UpToDate reports cannot pass the P5 redundancy guards.
 		rv := layoutRV(1, 1, layoutMembers(4, 1), false)
 		members := rv.Status.Datamesh.Members
-		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(members), nil)
+		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(members), nil, nil, nil)
 
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.DidChange()).To(BeTrue())
@@ -4798,10 +4800,10 @@ var _ = Describe("reconcileLayoutStatus", func() {
 	It("does not flap on repeated reconciles (idempotent, no patch churn)", func(ctx SpecContext) {
 		rv := layoutRV(1, 0, layoutMembers(2, 1), false) // converged
 		rvrs := layoutRVRs(rv.Status.Datamesh.Members)
-		Expect(rec.reconcileLayoutStatus(ctx, rv, rvrs, nil).DidChange()).To(BeTrue())
+		Expect(rec.reconcileLayoutStatus(ctx, rv, rvrs, nil, nil, nil).DidChange()).To(BeTrue())
 
 		before := obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType).DeepCopy()
-		outcome := rec.reconcileLayoutStatus(ctx, rv, rvrs, nil)
+		outcome := rec.reconcileLayoutStatus(ctx, rv, rvrs, nil, nil, nil)
 		Expect(outcome.DidChange()).To(BeFalse())
 
 		after := obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType)
@@ -4812,7 +4814,7 @@ var _ = Describe("reconcileLayoutStatus", func() {
 
 	It("is a no-op when configuration is not yet acknowledged (nil)", func(ctx SpecContext) {
 		rv := &v1alpha1.ReplicatedVolume{}
-		outcome := rec.reconcileLayoutStatus(ctx, rv, nil, nil)
+		outcome := rec.reconcileLayoutStatus(ctx, rv, nil, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.DidChange()).To(BeFalse())
 		Expect(obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType)).To(BeNil())
@@ -4825,7 +4827,7 @@ var _ = Describe("reconcileLayoutStatus", func() {
 		// telling the operator to intervene by hand.
 		rv := layoutRV(1, 1, layoutMembers(2, 0), false) // r3 config, actual 2D → a copy is gone
 
-		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(rv.Status.Datamesh.Members), nil)
+		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(rv.Status.Datamesh.Members), nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 
 		cond := obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType)
@@ -4843,7 +4845,7 @@ var _ = Describe("reconcileLayoutStatus", func() {
 		now := metav1.Now()
 		rv.DeletionTimestamp = &now
 
-		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(rv.Status.Datamesh.Members), nil)
+		outcome := rec.reconcileLayoutStatus(ctx, rv, layoutRVRs(rv.Status.Datamesh.Members), nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.DidChange()).To(BeTrue())
 
@@ -5004,7 +5006,7 @@ var _ = Describe("P5 diskful removal", func() {
 	DescribeTable("chooses mutually exclusive convergence patterns",
 		func(ftt, gmdr byte, diskful, tb int, want layoutActionKind) {
 			rv, rvrs := diskfulRemovalFixture(ftt, gmdr, diskful, tb)
-			action, report := computeTargetLayoutAction(rv, rvrs, nil)
+			action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 			Expect(action.kind).To(Equal(want))
 			if want == layoutActionNone {
 				Expect(report.status).To(Equal(metav1.ConditionTrue))
@@ -5196,7 +5198,7 @@ var _ = Describe("P5 diskful removal", func() {
 				}}
 			}
 			for range 2 {
-				action, report := computeTargetLayoutAction(rv, rvrs, nil)
+				action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 				Expect(action.kind).To(Equal(layoutActionNone))
 				Expect(report.status).To(Equal(metav1.ConditionFalse))
 				Expect(report.message).To(ContainSubstring("rv-1-0"))
@@ -5207,7 +5209,7 @@ var _ = Describe("P5 diskful removal", func() {
 				} else {
 					Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 				}
-				layout := computeLayoutReport(rv, rvrs, nil)
+				layout := computeLayoutReport(rv, rvrs, nil, nil, nil)
 				Expect(layout.membershipLayout).To(Equal(new("3D")))
 				Expect(layout.converged).To(Equal(report))
 			}
@@ -5221,7 +5223,7 @@ var _ = Describe("P5 diskful removal", func() {
 
 	It("waits for an orphan before choosing another copy", func() {
 		rv, rvrs := diskfulRemovalFixture(0, 1, 4, 0)
-		action, report := computeTargetLayoutAction(rv, rvrs[1:], nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs[1:], nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(ContainSubstring("rv-1-0 has no replica object"))
@@ -5233,7 +5235,7 @@ var _ = Describe("P5 diskful removal", func() {
 		for i := range rv.Status.Datamesh.Members {
 			rv.Status.Datamesh.Members[i].Attached = true
 		}
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("replica is attached"))
@@ -5243,7 +5245,7 @@ var _ = Describe("P5 diskful removal", func() {
 		rv, rvrs := diskfulRemovalFixture(0, 0, 2, 0)
 		rvrs[0].Status.BackingVolume.State = v1alpha1.DiskStateInconsistent
 		rv.Status.Datamesh.Members[0].Attached = true
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
@@ -5269,7 +5271,7 @@ var _ = Describe("P5 diskful removal", func() {
 			}
 			ready, _, message = datamesh.DiskfulRemovalReadiness(rv, rvrs, rvrs[0].Name)
 			Expect(ready).To(BeTrue(), message)
-			action, report := computeTargetLayoutAction(rv, rvrs, nil)
+			action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 			Expect(action.kind).To(Equal(layoutActionNone))
 			Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 			Expect(report.message).To(ContainSubstring("rv-1-0 is terminating"))
@@ -5281,7 +5283,7 @@ var _ = Describe("P5 diskful removal", func() {
 	It("shrinks 3D+TB to 1D one departure at a time, then removes the TB", func() {
 		rv, rvrs := diskfulRemovalFixture(0, 0, 3, 1)
 		for _, name := range []string{"rv-1-2", "rv-1-1", "rv-1-3"} {
-			action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+			action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 			Expect(action.removeRVRName).To(Equal(name))
 			if name == "rv-1-3" {
 				Expect(action.kind).To(Equal(layoutActionRemoveTieBreaker))
@@ -5289,14 +5291,14 @@ var _ = Describe("P5 diskful removal", func() {
 				Expect(action.kind).To(Equal(layoutActionRemoveDiskful))
 			}
 			findRVRByName(rvrs, name).DeletionTimestamp = new(metav1.Now())
-			action, report := computeTargetLayoutAction(rv, rvrs, nil)
+			action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 			Expect(action.kind).To(Equal(layoutActionNone))
 			Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 			// Only the datamesh leaving completes the removal, not the deletion timestamp.
 			rv.Status.Datamesh.Members = slices.DeleteFunc(rv.Status.Datamesh.Members, func(m v1alpha1.DatameshMember) bool { return m.Name == name })
 			rvrs = slices.DeleteFunc(rvrs, func(rvr *v1alpha1.ReplicatedVolumeReplica) bool { return rvr.Name == name })
 		}
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.message).To(Equal("layout converged: 1D"))
@@ -5306,17 +5308,17 @@ var _ = Describe("P5 diskful removal", func() {
 		rv, rvrs := diskfulRemovalFixture(1, 0, 2, 1)
 		rvrs[0].DeletionTimestamp = new(metav1.Now())
 		rvrs[2].DeletionTimestamp = new(metav1.Now())
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateTieBreaker))
 	})
 
 	It("leaves a genuine deficit and a pending copy to P3", func() {
 		rv, rvrs := diskfulRemovalFixture(1, 1, 2, 0)
 		rvrs[0].DeletionTimestamp = new(metav1.Now())
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		rvrs = append(rvrs, &v1alpha1.ReplicatedVolumeReplica{ObjectMeta: metav1.ObjectMeta{Name: "rv-1-2"}, Spec: v1alpha1.ReplicatedVolumeReplicaSpec{Type: v1alpha1.ReplicaTypeDiskful}})
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(ContainSubstring("diskful replica creation pending"))
 	})
@@ -5347,7 +5349,7 @@ func promotionLayoutFixture() (*v1alpha1.ReplicatedVolume, []*v1alpha1.Replicate
 var _ = Describe("computeTargetLayoutAction", func() {
 	It("takes no action when converged (2D+1TB at r2)", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverged))
@@ -5355,7 +5357,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 
 	It("P1: plans a retype for 3D at an r2 config, picking the lexicographically last RVR", func() {
 		rv, rvrs := convergenceFixture(0, 3, 0)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2)))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
@@ -5368,7 +5370,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		// but the member type has not changed yet and no membership transition exists.
 		rvrs[2].Spec.Type = v1alpha1.ReplicaTypeTieBreaker
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("retype to tie-breaker requested: have 3D, want 2D+1TB"))
@@ -5389,7 +5391,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 0) // r3 config wants 3D, actual 3D
 		rvrs[2].Spec.Type = v1alpha1.ReplicaTypeTieBreaker
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5404,7 +5406,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		// (not the r3 layout itself) blocks Converged.
 		rv, rvrs := convergenceFixture(1, 3, 0)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverged))
@@ -5417,7 +5419,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 3, 1)
 		rvrs[2].Spec.Type = v1alpha1.ReplicaTypeTieBreaker
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -5433,7 +5435,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 				ToReplicaType:   v1alpha1.ReplicaTypeTieBreaker,
 			},
 		}
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("layout transition in progress: have 3D, want 2D+1TB"))
@@ -5443,7 +5445,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 3, 0)
 		// The lexicographically last diskful member is attached → the next one is chosen.
 		rv.Status.Datamesh.Members[2].Attached = true
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 1)))
 	})
@@ -5453,7 +5455,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rvas := []*v1alpha1.ReplicatedVolumeAttachment{{
 			Spec: v1alpha1.ReplicatedVolumeAttachmentSpec{ReplicatedVolumeName: "rv-1", NodeName: "node-2"},
 		}}
-		action, _ := computeTargetLayoutAction(rv, rvrs, rvas)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, rvas, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 1)))
 	})
@@ -5463,7 +5465,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		for i := range rv.Status.Datamesh.Members {
 			rv.Status.Datamesh.Members[i].Attached = true
 		}
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("all diskful replicas are attached"))
@@ -5480,7 +5482,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv.Status.Datamesh.Members[2].Zone = "zone-a"
 		rv.Status.Datamesh.Members[3].Zone = "zone-a"
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 1)))
 	})
@@ -5492,7 +5494,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		for i := range rv.Status.Datamesh.Members {
 			rv.Status.Datamesh.Members[i].Zone = "zone-a"
 		}
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("without violating zone placement"))
@@ -5508,7 +5510,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv.Status.Datamesh.Members[1].Zone = "zone-a"
 		rv.Status.Datamesh.Members[2].Zone = "zone-b" // minority zone (1 voter)
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 1)))
 	})
@@ -5524,7 +5526,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv.Status.Datamesh.Members[1].Attached = true
 		rv.Status.Datamesh.Members[2].Zone = "zone-b"
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("without violating zone placement"))
@@ -5532,7 +5534,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 
 	It("P2: plans a tie-breaker creation for 2D at an r2 config", func() {
 		rv, rvrs := convergenceFixture(0, 2, 0)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateTieBreaker))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5545,7 +5547,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2)},
 			Spec:       v1alpha1.ReplicatedVolumeReplicaSpec{ReplicatedVolumeName: "rv-1", Type: v1alpha1.ReplicaTypeTieBreaker},
 		})
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("tie-breaker creation pending: have 2D, want 2D+1TB"))
@@ -5553,7 +5555,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 
 	It("P5: trims an extra copy added by hand (4D+1TB at an r2 config)", func() {
 		rv, rvrs := diskfulRemovalFixture(1, 0, 4, 1)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveDiskful))
 		Expect(action.removeRVRName).To(Equal("rv-1-3"))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5596,7 +5598,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("no eligible node available"))
@@ -5606,7 +5608,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 0)
 		rvrs = pendingTBRVR(rvrs, 2, nil)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("tie-breaker creation pending: have 2D, want 2D+1TB"))
@@ -5618,7 +5620,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 2)) // generation is 3 → stale
 
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 	})
 
@@ -5627,7 +5629,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rvrs = pendingTBRVR(rvrs, 2, scheduledCond(metav1.ConditionUnknown,
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForReplicatedVolume, "waiting", 3))
 
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 	})
 
@@ -5636,7 +5638,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rvrs = pendingTBRVR(rvrs, 2, scheduledCond(metav1.ConditionTrue,
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonScheduled, "", 3))
 
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 	})
 
@@ -5647,7 +5649,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		now := metav1.Now()
 		rv.DeletionTimestamp = &now
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionUnknown))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonVolumeDeleting))
@@ -5665,7 +5667,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv.Status.Datamesh.Members[1].Zone = "zone-b"
 		rv.Status.Datamesh.Members[2].Zone = "zone-c"
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 		Expect(action.retypeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2)))
 	})
@@ -5681,7 +5683,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv.Status.Datamesh.Members[1].Zone = "zone-a"
 		rv.Status.Datamesh.Members[2].Zone = "zone-b"
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(ContainSubstring("zone would lose quorum"))
@@ -5711,7 +5713,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		now := metav1.Now()
 		rvrs[len(rvrs)-1].DeletionTimestamp = &now
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateTieBreaker))
 	})
 
@@ -5719,7 +5721,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateTieBreaker))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5732,7 +5734,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 		rvrs = pendingTBRVR(rvrs, 3, nil)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -5749,7 +5751,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(Equal(
@@ -5764,7 +5766,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 2)) // generation is 3 → stale
 
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 	})
 
@@ -5774,7 +5776,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 2)
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -5782,7 +5784,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 				"waiting for it to leave (have 2D+2TB, want 2D+1TB)"))
 
 		// status.membershipLayout stays raw and honest during the replacement window.
-		Expect(computeLayoutReport(rv, rvrs, nil).membershipLayout).To(Equal(ptr.To("2D+2TB")))
+		Expect(computeLayoutReport(rv, rvrs, nil, nil, nil).membershipLayout).To(Equal(ptr.To("2D+2TB")))
 	})
 
 	It("replacement: a terminating tie-breaker the layout does not need is just awaited", func() {
@@ -5791,7 +5793,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 1)
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -5801,7 +5803,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 	It("replacement: reports Converged once the old tie-breaker has left (2D+1TB)", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverged))
@@ -5814,7 +5816,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
 		rvrs = rvrs[:2] // the tie-breaker RVR vanished together with its node
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverged))
@@ -5824,7 +5826,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 0))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
@@ -5842,7 +5844,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			ReplicaType: v1alpha1.ReplicaTypeTieBreaker,
 		}}
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(Equal("layout transition in progress: have 2D+2TB, want 2D+1TB"))
 	})
@@ -5855,7 +5857,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 		rvrs[0].Spec.Type = v1alpha1.ReplicaTypeTieBreaker
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(HavePrefix("retype to tie-breaker pending on rv-1-0:"))
@@ -5868,7 +5870,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 3)
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -5880,7 +5882,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 2, 1) // r3 config wants 3D
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("creating diskful replica: have 2D+1TB, want 3D"))
@@ -5889,11 +5891,11 @@ var _ = Describe("computeTargetLayoutAction", func() {
 	It("4D at an r2 config: plans one P1 retype, then a P5 removal at 3D+1TB", func() {
 		// One retype fills the single tie-breaker deficit; P5 then trims the extra copy.
 		rv4, rvrs4 := convergenceFixture(0, 4, 0)
-		action, _ := computeTargetLayoutAction(rv4, rvrs4, nil)
+		action, _, _ := computeTargetLayoutAction(rv4, rvrs4, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToTieBreaker))
 
 		rv3, rvrs3 := diskfulRemovalFixture(1, 0, 3, 1)
-		action, report := computeTargetLayoutAction(rv3, rvrs3, nil)
+		action, report, _ := computeTargetLayoutAction(rv3, rvrs3, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveDiskful))
 		Expect(action.removeRVRName).To(Equal("rv-1-2"))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5930,7 +5932,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 
 	It("heals a lost copy when the tie-breaker count already matches (2D at an r3 config)", func() {
 		rv, rvrs := convergenceFixture(1, 2, 0) // r3 config wants 3D, one copy is gone
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5941,14 +5943,14 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		// Copies before quorum arithmetic: the copy is added now, and the tie-breaker deficit is
 		// picked up by the tie-breaker pattern on a later pass. Repetition reaches 2D+1TB.
 		rv, rvrs := convergenceFixture(0, 1, 0) // r2 config wants 2D+1TB, actual 1D
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.message).To(Equal("creating diskful replica: have 1D, want 2D+1TB"))
 	})
 
 	It("promotes the existing tie-breaker for healthy three-node R2 to R3", func() {
 		rv, rvrs := promotionLayoutFixture()
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRetypeToDiskful))
 		Expect(action.retypeRVRName).To(Equal("rv-1-2"))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -5958,7 +5960,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 	It("heals a copy deficit at one copy and a tie-breaker (1D+1TB at an r3 config)", func() {
 		// A copy lost while the upsize was running: the same path, no separate recipe.
 		rv, rvrs := convergenceFixture(1, 1, 1)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.message).To(Equal("creating diskful replica: have 1D+1TB, want 3D"))
 	})
@@ -5967,7 +5969,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 2, 0)
 		rvrs = pendingDiskfulRVR(rvrs, 2, nil)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("diskful replica creation pending: have 2D, want 3D"))
@@ -5978,11 +5980,11 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		// tie-breakers: a second replica would occupy a node and reserve capacity for nothing
 		// while the datamesh serialises the joins anyway.
 		rv, rvrs := convergenceFixture(1, 1, 0) // r3 config wants 3D, actual 1D → deficit of 2
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 
 		rvrs = pendingDiskfulRVR(rvrs, 1, nil)
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone), "a deficit of two must not put two replicas in flight")
 		Expect(report.message).To(Equal("diskful replica creation pending: have 1D, want 3D"))
 	})
@@ -5993,7 +5995,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 0)
 		rv.Status.Datamesh.Members[2].Type = v1alpha1.DatameshMemberTypeLiminalDiskful
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverged))
@@ -6007,7 +6009,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 0)
 		rv.Status.Datamesh.Members[2].Type = v1alpha1.DatameshMemberTypeAccess
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -6020,7 +6022,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 3, 1)
 		rv.Status.Datamesh.Members[2].Type = v1alpha1.DatameshMemberTypeAccess // actual 2D+1TB
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -6036,7 +6038,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		now := metav1.Now()
 		rvrs[len(rvrs)-1].DeletionTimestamp = &now
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 	})
 
@@ -6046,7 +6048,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
@@ -6063,7 +6065,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonWaitingForResyncSlot,
 			"placement deferred until a resync slot frees up", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -6076,7 +6078,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 2)) // generation is 3 → stale, not a verdict
 
-		_, report := computeTargetLayoutAction(rv, rvrs, nil)
+		_, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal("diskful replica creation pending: have 2D, want 3D"))
 	})
@@ -6091,7 +6093,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).NotTo(Equal(metav1.ConditionTrue))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
@@ -6103,7 +6105,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 1)
 		rvrs = pendingDiskfulRVR(rvrs, 3, nil)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -6120,7 +6122,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 1, 1) // r2 config wants 2D+1TB, actual 1D+1TB
 		markDeleting(rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 1))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionCreateDiskful))
 		Expect(report.message).To(Equal("creating diskful replica: have 1D+1TB, want 2D+1TB"))
 	})
@@ -6172,7 +6174,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 1)
 		upToDate(rv, 3)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveTieBreaker))
 		Expect(action.removeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3)))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
@@ -6187,7 +6189,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(1, 3, 1)
 		upToDate(rv, 2)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionFalse))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
@@ -6202,7 +6204,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		rv, rvrs := convergenceFixture(0, 2, 2)
 		upToDate(rv, 2)
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveTieBreaker))
 		Expect(action.removeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3)))
 		Expect(report.message).To(Equal("removing surplus tie-breaker rv-1-3: have 2D+2TB, want 2D+1TB"))
@@ -6215,7 +6217,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		upToDate(rv, 2)
 		makeTieBreakerOperational(rv, rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3))
 
-		action, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		action, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveTieBreaker))
 		Expect(action.removeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2)))
 	})
@@ -6228,8 +6230,8 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		makeTieBreakerOperational(rv, rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 2))
 		makeTieBreakerOperational(rv, rvrs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3))
 
-		first, _ := computeTargetLayoutAction(rv, rvrs, nil)
-		second, _ := computeTargetLayoutAction(rv, rvrs, nil)
+		first, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
+		second, _, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(first.removeRVRName).To(Equal(v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3)))
 		Expect(second.removeRVRName).To(Equal(first.removeRVRName))
 	})
@@ -6241,7 +6243,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		upToDate(rv, 3)
 		rv.Status.Datamesh.Members[3].Attached = true
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -6255,7 +6257,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		upToDate(rv, 2)
 		rvrs = rvrs[:3] // rv-1-3's replica vanished with its node
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging))
 		Expect(report.message).To(Equal(
@@ -6270,7 +6272,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			v1alpha1.ReplicatedVolumeReplicaCondScheduledReasonSchedulingFailed,
 			"no eligible node available", 3))
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonCannotConverge))
 		Expect(report.message).To(Equal(
@@ -6285,7 +6287,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			ReplicaType: v1alpha1.ReplicaTypeDiskful,
 		}}
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(Equal("layout transition in progress: have 3D+1TB, want 3D"))
 	})
@@ -6295,7 +6297,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		upToDate(rv, 3)
 		rvrs[0].Spec.Type = v1alpha1.ReplicaTypeTieBreaker
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(HavePrefix("retype to tie-breaker pending on rv-1-0:"))
 	})
@@ -6307,27 +6309,27 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		upToDate(before, 2)
 		beforeRVRs = pendingDiskfulRVR(beforeRVRs, 3, nil)
 		beforeRVRs[3].Spec.NodeName = "node-3"
-		action, _ := computeTargetLayoutAction(before, beforeRVRs, nil)
+		action, _, _ := computeTargetLayoutAction(before, beforeRVRs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 
 		// The copy joined but is still resyncing.
 		joined, joinedRVRs := convergenceFixture(1, 3, 1)
 		upToDate(joined, 2)
-		action, report := computeTargetLayoutAction(joined, joinedRVRs, nil)
+		action, report, _ := computeTargetLayoutAction(joined, joinedRVRs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(ContainSubstring("waiting for the diskful copies to synchronize"))
 
 		// Resync finished → the tie-breaker goes.
 		synced, syncedRVRs := convergenceFixture(1, 3, 1)
 		upToDate(synced, 3)
-		action, _ = computeTargetLayoutAction(synced, syncedRVRs, nil)
+		action, _, _ = computeTargetLayoutAction(synced, syncedRVRs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionRemoveTieBreaker))
 
 		// It is leaving — the replacement step owns the window and creates nothing.
 		leaving, leavingRVRs := convergenceFixture(1, 3, 1)
 		upToDate(leaving, 3)
 		markDeleting(leavingRVRs, v1alpha1.FormatReplicatedVolumeReplicaName("rv-1", 3))
-		action, report = computeTargetLayoutAction(leaving, leavingRVRs, nil)
+		action, report, _ = computeTargetLayoutAction(leaving, leavingRVRs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(Equal(
 			"tie-breaker rv-1-3 is terminating: waiting for it to leave the datamesh (have 3D+1TB, want 3D)"))
@@ -6335,7 +6337,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		// It left.
 		after, afterRVRs := convergenceFixture(1, 3, 0)
 		upToDate(after, 3)
-		action, report = computeTargetLayoutAction(after, afterRVRs, nil)
+		action, report, _ = computeTargetLayoutAction(after, afterRVRs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionTrue))
 		Expect(report.message).To(Equal("layout converged: 3D"))
@@ -6348,7 +6350,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 			ReplicaType: v1alpha1.ReplicaTypeDiskful,
 		}}
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.message).To(Equal("layout transition in progress: have 2D, want 3D"))
 	})
@@ -6358,7 +6360,7 @@ var _ = Describe("computeTargetLayoutAction", func() {
 		now := metav1.Now()
 		rv.DeletionTimestamp = &now
 
-		action, report := computeTargetLayoutAction(rv, rvrs, nil)
+		action, report, _ := computeTargetLayoutAction(rv, rvrs, nil, nil, nil)
 		Expect(action.kind).To(Equal(layoutActionNone))
 		Expect(report.status).To(Equal(metav1.ConditionUnknown))
 		Expect(report.reason).To(Equal(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonVolumeDeleting))
@@ -6504,7 +6506,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv, rvrs := convergenceFixture(0, 3, 0) // r2 config, actual 3D
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		// ContinueAndRequeue: the root Reconcile must still reach its status patch.
 		Expect(outcome.ShouldReturn()).To(BeFalse())
@@ -6536,7 +6538,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		}
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 		for _, r := range fresh {
@@ -6548,7 +6550,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv, rvrs := convergenceFixture(0, 2, 0) // r2 config, actual 2D
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 		Expect(outcome.ToCtrl()).To(Requeue())
@@ -6576,7 +6578,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		})
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 
@@ -6599,7 +6601,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			},
 		})
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 		Expect(outcome.ToCtrl()).To(Requeue())
@@ -6611,14 +6613,14 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rvrs[2].DeletionTimestamp = &now // the tie-breaker is leaving, held by its finalizer
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 		Expect(outcome.ToCtrl()).To(Requeue())
 		Expect(fresh).To(HaveLen(4))
 
 		// The next pass sees the replacement pending and must not create a second one.
-		outcome = rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome = rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(fresh).To(HaveLen(4))
 
@@ -6645,7 +6647,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv, rvrs := convergenceFixture(0, 4, 1) // r2 config wants 2D+1TB, actual 4D+1TB
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 		Expect(outcome.ToCtrl()).NotTo(Requeue())
@@ -6661,7 +6663,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv, rvrs := convergenceFixture(1, 2, 0) // r3 config wants 3D, one copy is gone
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		// ContinueAndRequeue: a terminal outcome would drop the MembershipLayoutConverged report
 		// computed in this very pass before the root Reconcile reaches its status patch.
@@ -6703,7 +6705,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		})
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 
@@ -6728,7 +6730,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			},
 		})
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse()) // ContinueAndRequeue
 		Expect(outcome.ToCtrl()).To(Requeue())
@@ -6770,7 +6772,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			if result == "conflict" {
 				findRVRByName(fresh, "rv-1-2").UID = "old-uid"
 			}
-			outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+			outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 			Expect(calls).To(Equal(1))
 			if result == "failure" {
 				Expect(outcome.Error()).To(MatchError(ContainSubstring("deleting surplus Diskful RVR rv-1-2")))
@@ -6789,11 +6791,11 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			if result == "success" || result == "vanished" {
 				Expect(findRVRByName(fresh, "rv-1-2").DeletionTimestamp).NotTo(BeNil())
 				// Reports in the acting pass already see the locally stamped deletion.
-				Expect(rec.reconcileLayoutStatus(ctx, rv, fresh, nil).Error()).NotTo(HaveOccurred())
+				Expect(rec.reconcileLayoutStatus(ctx, rv, fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
 				cond := obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType)
 				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Message).To(ContainSubstring("rv-1-2 is terminating"))
-				Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil).Error()).NotTo(HaveOccurred())
+				Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
 				Expect(calls).To(Equal(1), "no second deletion while the chosen copy remains a member")
 			} else {
 				Expect(findRVRByName(fresh, "rv-1-2").DeletionTimestamp).To(BeNil())
@@ -6829,7 +6831,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 					return cl.Delete(ctx, obj, opts...)
 				},
 			})
-			outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+			outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 			Expect(outcome.Error()).NotTo(HaveOccurred())
 			Expect(outcome.ShouldReturn()).To(BeFalse())
 			if !blocks {
@@ -6840,7 +6842,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			} else {
 				Expect(deleted).To(Equal([]string{"rv-1-2"}))
 			}
-			Expect(rec.reconcileLayoutStatus(ctx, rv, fresh, nil).Error()).NotTo(HaveOccurred())
+			Expect(rec.reconcileLayoutStatus(ctx, rv, fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
 			cond := obju.GetStatusCondition(rv, v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedType)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal(string(v1alpha1.ReplicatedVolumeCondMembershipLayoutConvergedReasonConverging)))
@@ -6868,7 +6870,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 				return nil
 			},
 		})
-		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil).Error()).NotTo(HaveOccurred())
+		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
 		Expect(findRVRByName(fresh, "rv-1-1").DeletionTimestamp).NotTo(BeNil())
 	})
 
@@ -6882,7 +6884,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv.Status.EffectiveLayout.UpToDateVoters = 3
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		// ContinueAndRequeue: a terminal outcome would drop the MembershipLayoutConverged report
 		// computed in this very pass before the root Reconcile reaches its status patch.
@@ -6916,8 +6918,8 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv.Status.EffectiveLayout.UpToDateVoters = 2
 		rec, fresh := buildRec(ctx, rvrs)
 
-		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil).Error()).NotTo(HaveOccurred())
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ToCtrl()).NotTo(Requeue())
 
@@ -6946,7 +6948,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 			},
 		})
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 		Expect(outcome.ToCtrl()).To(Requeue())
@@ -6982,7 +6984,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		})
 		findRVRByName(fresh, tbName).UID = "rv-1-3-older" // the stale cache
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 		Expect(outcome.ToCtrl()).To(Requeue())
@@ -6995,7 +6997,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		// The cache catches up: the pass now acts on the object that holds the name.
 		fresh, err := rec.getRVRsSorted(ctx, "rv-1")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil).Error()).NotTo(HaveOccurred())
+		Expect(rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil).Error()).NotTo(HaveOccurred())
 		Expect(rec.cl.Get(ctx, client.ObjectKey{Name: tbName}, &stored)).To(Succeed())
 		Expect(stored.DeletionTimestamp).NotTo(BeNil())
 	})
@@ -7006,7 +7008,7 @@ var _ = Describe("reconcileLayoutConvergence", func() {
 		rv.DeletionTimestamp = &now
 		rec, fresh := buildRec(ctx, rvrs)
 
-		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil)
+		outcome := rec.reconcileLayoutConvergence(ctx, rv, &fresh, nil, nil, nil)
 		Expect(outcome.Error()).NotTo(HaveOccurred())
 		Expect(outcome.ShouldReturn()).To(BeFalse())
 		for _, r := range fresh {

@@ -211,13 +211,13 @@ rollout slot of its class while it does. Before the heal existed those volumes h
 
 ### VolumesSatisfyEligibleNodes
 
-Indicates whether all volumes' replicas are placed on eligible nodes.
+Indicates whether all volumes satisfy placement, including completion of planned node eviction.
 
 | Status | Reason | When | Message |
 |--------|--------|------|---------|
 | True | AllVolumesSatisfy | No RV is known to be in conflict | `All volumes have replicas on eligible nodes` |
-| False | ConflictResolutionInProgress | `inConflictWithEligibleNodes > 0` AND `EligibleNodesConflictResolutionStrategy.type=RollingRepair` (a nil strategy counts as RollingRepair) | `N volume(s) have replicas on non-eligible nodes: E evacuating, B blocked (needs attention); O in other conflicts` |
-| False | ManualConflictResolution | `inConflictWithEligibleNodes > 0` AND `EligibleNodesConflictResolutionStrategy.type=Manual` | `N volume(s) have replicas on non-eligible nodes; resolution strategy is Manual` |
+| False | ConflictResolutionInProgress | `inConflictWithEligibleNodes > 0` AND `EligibleNodesConflictResolutionStrategy.type=RollingRepair` (a nil strategy counts as RollingRepair) | `N volume(s) have unresolved replica placement: E resolving, B blocked (needs attention); O in other conflicts` |
+| False | ManualConflictResolution | `inConflictWithEligibleNodes > 0` AND `EligibleNodesConflictResolutionStrategy.type=Manual` | `N volume(s) have unresolved replica placement; resolution strategy is Manual` |
 
 The RollingRepair message groups the same volumes as `status.volumes.inConflictWithEligibleNodes`:
 those with a present `SatisfyEligibleNodes` condition whose status is not True, including Unknown
@@ -225,14 +225,15 @@ and conditions from an older generation. No additional freshness filter is appli
 
 | RV `SatisfyEligibleNodes` reason | Message group |
 |--------------------------------|---------------|
-| `ConflictResolutionInProgress` | `E evacuating` (also includes a recognized manual removal or replacement after evacuation) |
-| `ConflictResolutionBlocked` | `B blocked (needs attention)` |
+| `ConflictResolutionInProgress`, `EvictionInProgress` | `E resolving` (evacuation, a recognized manual removal, or planned eviction) |
+| `ConflictResolutionBlocked`, `EvictionBlocked` | `B blocked (needs attention)` |
 | Any other reason | `O in other conflicts` |
 
 `E + B + O = N`; these are message counts, with no new status fields. The class reason stays
 `ConflictResolutionInProgress` even if every conflict is blocked or outside automatic
 repair's scope. It names the strategy, not a guarantee that any member is currently leaving.
-Manual retains its reason and message without the breakdown. The rollout phase message names
+Manual retains its reason without the breakdown. Planned eviction can be pending on an eligible
+node, so the message describes unresolved placement rather than asserting non-eligibility. The rollout phase message names
 `resolution strategy: RollingRepair`; higher-priority health conditions can still select another
 phase.
 

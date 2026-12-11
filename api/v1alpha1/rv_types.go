@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -308,6 +310,32 @@ type ReplicatedVolumeStatus struct {
 	// +listType=atomic
 	// +optional
 	EvacuatedReplicas []string `json:"evacuatedReplicas,omitempty"`
+
+	// EvictionMoves records moves off nodes under planned eviction, ordered by replicaName.
+	// Two controllers write this list, each replacing it whole under an optimistic lock:
+	// rv_controller adds, binds and clears markers in the root status patch alongside the
+	// other changes of the reconciliation; rne_controller only removes the markers of its
+	// own node when its request is deleted. A marker is persisted before creating its replacement;
+	// it already requests a resync slot while replacementName is absent.
+	// A marker is removed when its evictee is no longer a datamesh member and its RVR is gone.
+	// Losing the node's Evicting flag alone does not clear a marker.
+	// +kubebuilder:validation:XValidation:rule="self.all(x, self.exists_one(y, x.replicaName == y.replicaName))",message="evictionMoves[].replicaName must be unique"
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	EvictionMoves []ReplicatedVolumeEvictionMove `json:"evictionMoves,omitempty"`
+
+	// EvictionBlockers lists replicas whose departure from a node is waiting or has been handed off to evacuation.
+	// Only rv_controller writes this list, together with the SatisfyEligibleNodes condition.
+	// EvictionBlocked contributes actual evictees and retained moves whose RVR still exists.
+	// Actual evacuees and evacuatedReplicas with an existing RVR report HandedOffToEvacuation
+	// regardless of the eviction verdict or presence of a node eviction request. Handoff takes
+	// precedence over other reasons for the same replica. Entries are ordered by replicaName.
+	// +kubebuilder:validation:XValidation:rule="self.all(x, self.exists_one(y, x.replicaName == y.replicaName))",message="evictionBlockers[].replicaName must be unique"
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	EvictionBlockers []ReplicatedVolumeEvictionBlocker `json:"evictionBlockers,omitempty"`
 
 	// DatameshRevision is a counter incremented when datamesh configuration changes.
 	DatameshRevision int64 `json:"datameshRevision"`
@@ -945,3 +973,61 @@ const (
 )
 
 func (r ReplicatedVolumeEligibleNodesViolationReason) String() string { return string(r) }
+
+// ReplicatedVolumeEvictionMove records an evictee and its replacement during planned node eviction.
+// +kubebuilder:object:generate=true
+type ReplicatedVolumeEvictionMove struct {
+	// ReplicaName is the evictee: the replica being moved off the node under eviction.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=123
+	// +kubebuilder:validation:Pattern=`^.+-([0-9]|[12][0-9]|3[01])$`
+	ReplicaName string `json:"replicaName"`
+
+	// NodeName is the evictee's node. It is retained so the move can still be found by node
+	// after the evictee has left the datamesh or its RVR has disappeared.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	NodeName string `json:"nodeName"`
+
+	// ReplacementName is the replacement replica, absent until the replacement is created.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=123
+	// +kubebuilder:validation:Pattern=`^.+-([0-9]|[12][0-9]|3[01])$`
+	// +optional
+	ReplacementName string `json:"replacementName,omitempty"`
+}
+
+// ReplicatedVolumeEvictionBlocker describes a replica waiting to leave its node or handed off to evacuation.
+// +kubebuilder:object:generate=true
+type ReplicatedVolumeEvictionBlocker struct {
+	// ReplicaName identifies the departing replica.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=123
+	// +kubebuilder:validation:Pattern=`^.+-([0-9]|[12][0-9]|3[01])$`
+	ReplicaName string `json:"replicaName"`
+
+	// Reason is the blocker or evacuation handoff reported for this replica.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=NoEligibleNode;WaitingForResyncSlot;WaitingForPodToLeave;GuardBlocked;HandedOffToEvacuation
+	Reason EvictionBlockReason `json:"reason"`
+
+	// Message explains the blocker, bounded to 1024 UTF-8 bytes by the writer.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message"`
+}
+
+// FindEvictionBlockerIn returns the blocker for replicaName, or nil if absent.
+// The returned pointer refers to the slice element; read-only callers must not mutate it.
+func FindEvictionBlockerIn(blockers []ReplicatedVolumeEvictionBlocker, replicaName string) *ReplicatedVolumeEvictionBlocker {
+	i := slices.IndexFunc(blockers, func(blocker ReplicatedVolumeEvictionBlocker) bool {
+		return blocker.ReplicaName == replicaName
+	})
+	if i < 0 {
+		return nil
+	}
+	return &blockers[i]
+}

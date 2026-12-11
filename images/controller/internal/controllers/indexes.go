@@ -32,6 +32,9 @@ func RegisterIndexes(mgr manager.Manager) error {
 	if err := indexes.RegisterRVByStoragePoolName(mgr); err != nil {
 		return err
 	}
+	if err := indexes.RegisterRVByEvictionMoveNodeName(mgr); err != nil {
+		return err
+	}
 	if err := indexes.RegisterRVByResyncClaimCandidacy(mgr); err != nil {
 		return err
 	}
@@ -81,6 +84,10 @@ func RegisterIndexes(mgr manager.Manager) error {
 
 	// LVMLogicalVolume (LLV)
 	if err := indexes.RegisterLLVByRVROwner(mgr); err != nil {
+		return err
+	}
+
+	if err := indexes.RegisterLLVByReplicatedVolumeNodeName(mgr); err != nil {
 		return err
 	}
 

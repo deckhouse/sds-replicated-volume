@@ -85,6 +85,7 @@ Reconcile (root) [Pure orchestration]
 │   └── reconcileOneRVRScheduling [In-place reconciliation]
 │       ├── Build pipeline (TakeLVGsFromEligibleNodes or TakeOnlyNodesFromEligibleNodes)
 │       ├── WithPredicate: node not ready (Unschedulable, NodeReady, AgentReady)
+│       ├── WithPredicate: node evicting (Evicting)
 │       ├── WithPredicate: LVG not ready (Diskful only)
 │       ├── WithPredicate: node occupied / node mismatch (assigned)
 │       ├── WithPredicate: zone filter (Zonal: majority zone, TransZonal: least-loaded zone)
@@ -159,18 +160,23 @@ Source → Predicate filters → Scoring → SelectBest
 | `WithZoneScore` | Score | Groups by zone, adds score to all candidates in a group |
 | `SelectBest` | Selection | Picks the highest-scored candidate, breaking ties by how many replicas the node already carries (deterministic tiebreak) |
 
+The `node evicting` filter applies to every replica entering the pipeline, including replicas
+with a node already assigned but no LVG. If no candidate survives, `SchedulingFailed` includes
+`excluded: node evicting`. Access replicas bypass this scheduler.
+
 ### Pipeline Steps (per RVR)
 
 1. **Source**: `TakeLVGsFromEligibleNodes` (Diskful) or `TakeOnlyNodesFromEligibleNodes` (TieBreaker)
 2. **Node readiness**: exclude Unschedulable, NodeReady=false, AgentReady=false
-3. **LVG readiness** (Diskful only): exclude Unschedulable or Ready=false LVGs
-4. **Node occupancy**: exclude occupied nodes (unscheduled RVR) or narrow to assigned node (partially-scheduled RVR)
-5. **Zone filter** (topology-dependent): Zonal majority or TransZonal least-loaded
-6. **Extender scoring** (Diskful only): `FilterAndScore` via scheduler-extender
-7. **Attach-to bonus** (Diskful only): +1000 to nodes from RVA objects (`getIntendedAttachments`)
-8. **Multi-LVG bonus** (Diskful, volumeAccess != Any): +2 to nodes with >1 LVG
-9. **Zone capacity penalty** (Diskful + Zonal only): -800 to zones with insufficient free nodes
-10. **SelectBest**: highest score → least loaded node (`NodeLoad`, replicas on it across all volumes) → alphabetical node name → alphabetical LVG name
+3. **Node eviction**: exclude `Evicting=true` with the diagnostic label `node evicting`
+4. **LVG readiness** (Diskful only): exclude Unschedulable or Ready=false LVGs
+5. **Node occupancy**: exclude occupied nodes (unscheduled RVR) or narrow to assigned node (partially-scheduled RVR)
+6. **Zone filter** (topology-dependent): Zonal majority or TransZonal least-loaded
+7. **Extender scoring** (Diskful only): `FilterAndScore` via scheduler-extender
+8. **Attach-to bonus** (Diskful only): +1000 to nodes from RVA objects (`getIntendedAttachments`)
+9. **Multi-LVG bonus** (Diskful, volumeAccess != Any): +2 to nodes with >1 LVG
+10. **Zone capacity penalty** (Diskful + Zonal only): -800 to zones with insufficient free nodes
+11. **SelectBest**: highest score → least loaded node (`NodeLoad`, replicas on it across all volumes) → alphabetical node name → alphabetical LVG name
 
 The load key is what places TieBreakers: nothing above it scores a diskless
 candidate, so without it every tie-breaker in the cluster lands on whichever
@@ -277,6 +283,18 @@ A Diskful replica that has no node yet receives the whole volume over the networ
 placed. A fixed budget of `4` (the `resyncSlotsPerNode` constant in `controller.go`) caps how many such transfers a
 node may take part in at once, counted in *resync ends* — a transfer between two nodes occupies one
 end on each. The decision itself lives in `internal/syncbudget`, a pure package holding no state.
+
+Claims are ordered by class, then by volume name: `IOBlocked` precedes `Deficit`, which precedes
+`Eviction`. `None` means no claim. A configured-copy deficit takes priority over an eviction on
+the same volume.
+
+`Eviction` comes from `rv.status.evictionMoves`: each marker whose evictee is still a Diskful or
+LiminalDiskful datamesh member adds one copy to the resync demand. With `D = FTT + GMDR + 1`, each sender is charged
+`max(0, D + moves - upToDateVoters)` ends. The marker requests a slot even before its replacement
+is created, while `replacementName` is absent. Once the replacement is UpToDate, the extra demand
+is satisfied; a marker whose evictee has left the datamesh adds no demand. Evictions share the
+ordinary resync budget, with no separate limit on the number of concurrent node evictions.
+TB markers add no demand and generate no resync claim: moving a TieBreaker copies no data.
 
 The budget reads twice, both times through an index: the volumes that
 could claim a slot, and the replicas carrying resync ends. Each volume the first read returns then
@@ -560,7 +578,8 @@ flowchart TD
     NodeSource --> NodeFilter
 
     NodeFilter["Filter: node not ready<br/>(Unschedulable, NodeReady, AgentReady)"]
-    NodeFilter --> LVGFilter{Diskful?}
+    NodeFilter --> EvictingFilter["Filter: node evicting<br/>(Evicting)"]
+    EvictingFilter --> LVGFilter{Diskful?}
     LVGFilter -->|Yes| LVGReadyFilter["Filter: LVG not ready<br/>(Unschedulable, Ready)"]
     LVGFilter -->|No| OccupiedFilter
 

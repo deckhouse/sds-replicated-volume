@@ -1004,6 +1004,95 @@ spec:
                 x-kubernetes-validations:
                 - message: evacuatedReplicas must be unique
                   rule: self.all(x, self.exists_one(y, x == y))
+              evictionBlockers:
+                description: |-
+                  EvictionBlockers lists replicas whose departure from a node is waiting or has been handed off to evacuation.
+                  Only rv_controller writes this list, together with the SatisfyEligibleNodes condition.
+                  EvictionBlocked contributes actual evictees and retained moves whose RVR still exists.
+                  Actual evacuees and evacuatedReplicas with an existing RVR report HandedOffToEvacuation
+                  regardless of the eviction verdict or presence of a node eviction request. Handoff takes
+                  precedence over other reasons for the same replica. Entries are ordered by replicaName.
+                items:
+                  description: ReplicatedVolumeEvictionBlocker describes a replica
+                    waiting to leave its node or handed off to evacuation.
+                  properties:
+                    message:
+                      description: Message explains the blocker, bounded to 1024 UTF-8
+                        bytes by the writer.
+                      maxLength: 1024
+                      type: string
+                    reason:
+                      description: Reason is the blocker or evacuation handoff reported
+                        for this replica.
+                      enum:
+                      - NoEligibleNode
+                      - WaitingForResyncSlot
+                      - WaitingForPodToLeave
+                      - GuardBlocked
+                      - HandedOffToEvacuation
+                      type: string
+                    replicaName:
+                      description: ReplicaName identifies the departing replica.
+                      maxLength: 123
+                      minLength: 1
+                      pattern: ^.+-([0-9]|[12][0-9]|3[01])$
+                      type: string
+                  required:
+                  - message
+                  - reason
+                  - replicaName
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: evictionBlockers[].replicaName must be unique
+                  rule: self.all(x, self.exists_one(y, x.replicaName == y.replicaName))
+              evictionMoves:
+                description: |-
+                  EvictionMoves records moves off nodes under planned eviction, ordered by replicaName.
+                  Two controllers write this list, each replacing it whole under an optimistic lock:
+                  rv_controller adds, binds and clears markers in the root status patch alongside the
+                  other changes of the reconciliation; rne_controller only removes the markers of its
+                  own node when its request is deleted. A marker is persisted before creating its replacement;
+                  it already requests a resync slot while replacementName is absent.
+                  A marker is removed when its evictee is no longer a datamesh member and its RVR is gone.
+                  Losing the node's Evicting flag alone does not clear a marker.
+                items:
+                  description: ReplicatedVolumeEvictionMove records an evictee and
+                    its replacement during planned node eviction.
+                  properties:
+                    nodeName:
+                      description: |-
+                        NodeName is the evictee's node. It is retained so the move can still be found by node
+                        after the evictee has left the datamesh or its RVR has disappeared.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    replacementName:
+                      description: ReplacementName is the replacement replica, absent
+                        until the replacement is created.
+                      maxLength: 123
+                      minLength: 1
+                      pattern: ^.+-([0-9]|[12][0-9]|3[01])$
+                      type: string
+                    replicaName:
+                      description: 'ReplicaName is the evictee: the replica being
+                        moved off the node under eviction.'
+                      maxLength: 123
+                      minLength: 1
+                      pattern: ^.+-([0-9]|[12][0-9]|3[01])$
+                      type: string
+                  required:
+                  - nodeName
+                  - replicaName
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: evictionMoves[].replicaName must be unique
+                  rule: self.all(x, self.exists_one(y, x.replicaName == y.replicaName))
               membershipLayout:
                 description: |-
                   MembershipLayout is a short, human-readable representation of the actual datamesh layout

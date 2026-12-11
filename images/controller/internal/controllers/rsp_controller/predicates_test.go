@@ -455,3 +455,31 @@ var _ = Describe("Helper functions", func() {
 		})
 	})
 })
+
+var _ = Describe("rnePredicates", func() {
+	It("accepts updates with missing objects", func() {
+		p := rnePredicates()[0]
+		rne := &v1alpha1.ReplicatedNodeEviction{}
+		Expect(p.Update(event.UpdateEvent{})).To(BeTrue())
+		Expect(p.Update(event.UpdateEvent{ObjectOld: rne})).To(BeTrue())
+		Expect(p.Update(event.UpdateEvent{ObjectNew: rne})).To(BeTrue())
+	})
+
+	It("reconciles creation, deletion and cancellation but ignores status and generic events", func() {
+		p := rnePredicates()[0]
+		rne := &v1alpha1.ReplicatedNodeEviction{}
+		Expect(p.Create(event.CreateEvent{Object: rne})).To(BeTrue())
+		Expect(p.Delete(event.DeleteEvent{Object: rne})).To(BeTrue())
+		Expect(p.Generic(event.GenericEvent{Object: rne})).To(BeFalse())
+
+		updated := rne.DeepCopy()
+		updated.Status.Phase = v1alpha1.ReplicatedNodeEvictionPhaseCompleted
+		Expect(p.Update(event.UpdateEvent{ObjectOld: rne, ObjectNew: updated})).To(BeFalse())
+		updated.DeletionTimestamp = new(metav1.Now())
+		Expect(p.Update(event.UpdateEvent{ObjectOld: rne, ObjectNew: updated})).To(BeTrue())
+		Expect(p.Update(event.UpdateEvent{ObjectOld: updated, ObjectNew: rne})).To(BeTrue())
+		deleting := updated.DeepCopy()
+		deleting.Status.Phase = v1alpha1.ReplicatedNodeEvictionPhaseInProgress
+		Expect(p.Update(event.UpdateEvent{ObjectOld: updated, ObjectNew: deleting})).To(BeFalse())
+	})
+})

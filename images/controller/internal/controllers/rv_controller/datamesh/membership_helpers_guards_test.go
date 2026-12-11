@@ -2017,3 +2017,65 @@ var _ = Describe("guardShadowDiskfulSupported", func() {
 		Expect(r.Blocked).To(BeTrue())
 	})
 })
+
+var _ = Describe("guardNodeEligible eviction", func() {
+	DescribeTable("checks AddReplica target type on evicting nodes", func(request v1alpha1.ReplicatedVolumeDatameshReplicaRequest, evicting, blocked bool) {
+		rv := mkRV(5,
+			[]v1alpha1.DatameshMember{mkMember("rv-1-0", v1alpha1.DatameshMemberTypeDiskful, "node-1")},
+			[]v1alpha1.ReplicatedVolumeDatameshReplicaRequest{request}, nil)
+		rvrs := []*v1alpha1.ReplicatedVolumeReplica{
+			mkRVR("rv-1-0", "node-1", 5), mkRVR("rv-1-1", "node-2", 0),
+		}
+		rsp := mkRSP("node-1", "node-2")
+		rsp.FindEligibleNode("node-2").Evicting = evicting
+
+		ProcessTransitions(context.Background(), rv, rsp, rvrs, nil, FeatureFlags{ShadowDiskful: true})
+
+		if blocked {
+			Expect(rv.Status.DatameshTransitions).To(BeEmpty())
+			Expect(rv.Status.DatameshReplicaRequests[0].Message).To(
+				ContainSubstring("node node-2 is being evicted (ReplicatedNodeEviction)"))
+		} else {
+			Expect(rv.Status.DatameshTransitions).To(HaveLen(1))
+			Expect(rv.Status.DatameshTransitions[0].Type).To(Equal(v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica))
+		}
+	},
+		Entry("Diskful blocked", mkJoinRequestD("rv-1-1"), true, true),
+		Entry("TieBreaker blocked", mkJoinRequestTB("rv-1-1"), true, true),
+		Entry("ShadowDiskful blocked", mkJoinRequestSD("rv-1-1"), true, true),
+		Entry("Access allowed", mkJoinRequestAccess("rv-1-1"), true, false),
+		Entry("Diskful without eviction", mkJoinRequestD("rv-1-1"), false, false),
+	)
+
+	DescribeTable("checks eviction before tb-to-d/v2 promotion", func(evicting bool) {
+		rv, rvrs := promotionFixture()
+		rsp := mkRSP("node-0", "node-1", "node-2")
+		rsp.FindEligibleNode("node-2").Evicting = evicting
+
+		ProcessTransitions(context.Background(), rv, rsp, rvrs, nil, FeatureFlags{ShadowDiskful: true})
+
+		if evicting {
+			Expect(rv.Status.DatameshTransitions).To(BeEmpty())
+			Expect(rv.Status.DatameshReplicaRequests[0].Message).To(
+				ContainSubstring("node node-2 is being evicted (ReplicatedNodeEviction)"))
+		} else {
+			Expect(rv.Status.DatameshTransitions).To(HaveLen(1))
+			Expect(rv.Status.DatameshTransitions[0].PlanID).To(Equal("tb-to-d/v2"))
+		}
+	},
+		Entry("evicting node blocks promotion", true),
+		Entry("node without eviction allows promotion", false),
+	)
+
+	It("blocks an evicting node when the membership request is absent", func() {
+		rsp := mkRSP("node-1")
+		rsp.FindEligibleNode("node-1").Evicting = true
+		gctx := &globalContext{rsp: rsp}
+		rctx := &ReplicaContext{gctx: gctx, nodeName: "node-1"}
+
+		result := guardNodeEligible(gctx, rctx)
+
+		Expect(result.Blocked).To(BeTrue())
+		Expect(result.Message).To(Equal("node node-1 is being evicted (ReplicatedNodeEviction)"))
+	})
+})

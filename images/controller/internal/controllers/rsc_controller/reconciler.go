@@ -713,7 +713,7 @@ func ensureVolumeSummaryAndConditions(
 		} else {
 			changed = applyVolumesSatisfyEligibleNodesCondFalse(rsc,
 				v1alpha1.ReplicatedStorageClassCondVolumesSatisfyEligibleNodesReasonManualConflictResolution,
-				fmt.Sprintf("%d volume(s) have replicas on non-eligible nodes; resolution strategy is Manual", conflicts),
+				fmt.Sprintf("%d volume(s) have unresolved replica placement; resolution strategy is Manual", conflicts),
 			) || changed
 		}
 	} else {
@@ -762,25 +762,27 @@ func ensureVolumeSummaryAndConditions(
 // computeEligibleNodesConflictReport groups the same conflicts as InConflictWithEligibleNodes
 // by the volume's reported reason, including Unknown and stale-generation conditions.
 func computeEligibleNodesConflictReport(rvs []rvView) string {
-	var evacuating, blocked, other int
+	var resolving, blocked, other int
 	for i := range rvs {
 		cond := rvs[i].conditions.satisfyEligibleNodes
 		if !cond.isPresentAndNotTrue() {
 			continue
 		}
 		switch cond.reason {
-		case v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress:
-			evacuating++
-		case v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked:
+		case v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionInProgress,
+			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionInProgress:
+			resolving++
+		case v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonConflictResolutionBlocked,
+			v1alpha1.ReplicatedVolumeCondSatisfyEligibleNodesReasonEvictionBlocked:
 			blocked++
 		default:
 			other++
 		}
 	}
 
-	return fmt.Sprintf("%d volume(s) have replicas on non-eligible nodes: "+
-		"%d evacuating, %d blocked (needs attention); %d in other conflicts",
-		evacuating+blocked+other, evacuating, blocked, other)
+	return fmt.Sprintf("%d volume(s) have unresolved replica placement: "+
+		"%d resolving, %d blocked (needs attention); %d in other conflicts",
+		resolving+blocked+other, resolving, blocked, other)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

@@ -169,6 +169,8 @@ func TestCurrentMetricsCollectorExportsExpectedMetricFamilies(t *testing.T) {
 		"sds_deleting_oldest_timestamp_seconds",
 		"sds_metrics_collector_objects",
 		"sds_metrics_collector_up",
+		"sds_node_eviction_blocked_oldest_timestamp_seconds",
+		"sds_node_eviction_replicas",
 		"sds_rsc_condition_problem_timestamp_seconds",
 		"sds_rsc_replicas",
 		"sds_rsp_condition_problem_timestamp_seconds",
@@ -1063,36 +1065,40 @@ type prometheusAlertRule struct {
 	Labels        map[string]string `json:"labels"`
 }
 
-func TestReplicatedVolumeLayoutRuleMatchesTheExportedMetric(t *testing.T) {
-	data, err := os.ReadFile(replicatedVolumeLayoutRulePath)
+func loadStaticAlertRule(t *testing.T, path, alertName string) prometheusAlertRule {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("reading rule file %q: %v", replicatedVolumeLayoutRulePath, err)
+		t.Fatalf("reading rule file %q: %v", path, err)
 	}
 
 	// The file is deliberately a static .yaml (no newControlPlane gate, not rendered by Helm), so
 	// Prometheus templates are written plainly and must not be Helm-escaped or Helm-gated.
 	for _, helmMarker := range []string{`{{ "`, "{{-", "{{ if", "{{ end"} {
 		if strings.Contains(string(data), helmMarker) {
-			t.Fatalf("rule file %q must contain no Helm templating, found %q", replicatedVolumeLayoutRulePath, helmMarker)
+			t.Fatalf("rule file %q must contain no Helm templating, found %q", path, helmMarker)
 		}
 	}
 
 	var groups []prometheusRuleGroup
 	if err := yaml.Unmarshal(data, &groups); err != nil {
-		t.Fatalf("unmarshalling rule file %q: %v", replicatedVolumeLayoutRulePath, err)
+		t.Fatalf("unmarshalling rule file %q: %v", path, err)
 	}
 
-	var alert *prometheusAlertRule
-	for i := range groups {
-		for j := range groups[i].Rules {
-			if groups[i].Rules[j].Alert == "D8ReplicatedVolumeLayoutDegraded" {
-				alert = &groups[i].Rules[j]
+	for _, group := range groups {
+		for _, rule := range group.Rules {
+			if rule.Alert == alertName {
+				return rule
 			}
 		}
 	}
-	if alert == nil {
-		t.Fatalf("alert D8ReplicatedVolumeLayoutDegraded not found in %q", replicatedVolumeLayoutRulePath)
-	}
+	t.Fatalf("alert %s not found in %q", alertName, path)
+	return prometheusAlertRule{}
+}
+
+func TestReplicatedVolumeLayoutRuleMatchesTheExportedMetric(t *testing.T) {
+	alert := loadStaticAlertRule(t, replicatedVolumeLayoutRulePath, "D8ReplicatedVolumeLayoutDegraded")
 
 	if alert.For != "15m" {
 		t.Fatalf("expected for: 15m, got %q", alert.For)
@@ -1310,8 +1316,8 @@ func TestCurrentMetricsCollectorReportsWhetherCollectionSucceeded(t *testing.T) 
 
 	// An empty cluster has no metrics of its objects, but the collector did succeed and reports
 	// the zero object counts of every kind.
-	if up, others := collectUp(listStubReader{}); !slices.Equal(up, []float64{1}) || others != 6 {
-		t.Fatalf("expected %s=1 and 6 object counts on success, got %v and %d other metrics", metricNameCollectorUp, up, others)
+	if up, others := collectUp(listStubReader{}); !slices.Equal(up, []float64{1}) || others != 7 {
+		t.Fatalf("expected %s=1 and 7 object counts on success, got %v and %d other metrics", metricNameCollectorUp, up, others)
 	}
 	up, others := collectUp(listStubReader{err: errors.New("cache is not synced")})
 	if !slices.Equal(up, []float64{0}) || others != 0 {

@@ -120,6 +120,24 @@ resources:
         - list
         - watch
   - group: storage.deckhouse.io
+    resource: replicatednodeevictions
+    system:
+      superadmin:
+        - create
+        - delete
+      viewer:
+        - get
+        - list
+        - watch
+    legacy:
+      ClusterAdmin:
+        - create
+        - delete
+      User:
+        - get
+        - list
+        - watch
+  - group: storage.deckhouse.io
     resource: replicatedstorageclasses
     system:
       manager:
@@ -212,8 +230,8 @@ capabilities:
       en: 'Module sds-replicated-volume: DRBD operations and volumes'
       ru: 'Модуль sds-replicated-volume: операции DRBD и тома'
     description:
-      en: 'Read ReplicatedVolume and DRBDResource resources, which hold the DRBD shared secret of every volume, and create and delete DRBDResourceOperation and DRBDNodeOperation resources, the DRBD maintenance operations of the new control plane, such as ForcePrimary, Invalidate, CreateNewUUID and UpdateDRBD.'
-      ru: 'Чтение ресурсов ReplicatedVolume и DRBDResource, которые хранят общий секрет DRBD каждого тома, а также создание и удаление ресурсов DRBDResourceOperation и DRBDNodeOperation — операций обслуживания DRBD новой управляющей плоскости, например ForcePrimary, Invalidate, CreateNewUUID и UpdateDRBD.'
+      en: 'Read ReplicatedVolume and DRBDResource resources, which hold the DRBD shared secret of every volume, create and delete DRBDResourceOperation and DRBDNodeOperation resources, the DRBD maintenance operations of the new control plane, such as ForcePrimary, Invalidate, CreateNewUUID and UpdateDRBD, and create and delete ReplicatedNodeEviction resources, which move every volume replica off a node taken out of service.'
+      ru: 'Чтение ресурсов ReplicatedVolume и DRBDResource, которые хранят общий секрет DRBD каждого тома, создание и удаление ресурсов DRBDResourceOperation и DRBDNodeOperation — операций обслуживания DRBD новой управляющей плоскости, например ForcePrimary, Invalidate, CreateNewUUID и UpdateDRBD, а также создание и удаление ресурсов ReplicatedNodeEviction, которые переносят все реплики томов с выводимого из эксплуатации узла.'
 serviceAccounts:
   - name: agent
     path: agent
@@ -460,6 +478,7 @@ access:
           - drbdnodeoperations
           - drbdresourceoperations
           - drbdresources
+          - replicatednodeevictions
           - replicatedstorageclasses
           - replicatedstoragepools
           - replicatedvolumeattachments

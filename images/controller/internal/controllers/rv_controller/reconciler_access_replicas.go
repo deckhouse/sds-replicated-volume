@@ -126,6 +126,10 @@ func (r *Reconciler) reconcileCreateAccessReplicas(
 
 // reconcileDeleteAccessReplicas deletes Access RVRs that are no longer needed:
 // redundant (another datamesh member on the same node) or unused (no active RVA).
+// Both spec and membership must identify Access: a member of another type retains
+// the RVR while the requested type change has not started yet.
+// Detach, AddReplica and ChangeReplicaType transitions retain the RVR until they finish,
+// including when a pod leaves during an evictee's D→A or TB→A demotion.
 //
 // Reconcile pattern: Pure orchestration
 func (r *Reconciler) reconcileDeleteAccessReplicas(
@@ -150,12 +154,14 @@ func (r *Reconciler) reconcileDeleteAccessReplicas(
 		return m.Attached
 	})
 
-	// Build idset of IDs with active Detach or AddReplica transitions.
+	// Build idset of IDs with active Detach, AddReplica or ChangeReplicaType transitions.
 	// Detach: avoid deleting while demote is in progress (churn).
 	// AddReplica: avoid deleting while join is in progress (would waste a full Add+Remove cycle).
+	// ChangeReplicaType: a pod may leave during demotion; let the type change finish first.
 	transitions := idset.FromFunc(rv.Status.DatameshTransitions, func(t v1alpha1.ReplicatedVolumeDatameshTransition) (uint8, bool) {
 		if t.Type == v1alpha1.ReplicatedVolumeDatameshTransitionTypeDetach ||
-			t.Type == v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica {
+			t.Type == v1alpha1.ReplicatedVolumeDatameshTransitionTypeAddReplica ||
+			t.Type == v1alpha1.ReplicatedVolumeDatameshTransitionTypeChangeReplicaType {
 			return t.ReplicaID(), true
 		}
 		return 0, false
@@ -164,6 +170,9 @@ func (r *Reconciler) reconcileDeleteAccessReplicas(
 	for _, rvr := range *rvrs {
 		// Only Access replicas.
 		if rvr.Spec.Type != v1alpha1.ReplicaTypeAccess {
+			continue
+		}
+		if member := rv.Status.Datamesh.FindMemberByName(rvr.Name); member != nil && member.Type != v1alpha1.DatameshMemberTypeAccess {
 			continue
 		}
 
@@ -177,7 +186,7 @@ func (r *Reconciler) reconcileDeleteAccessReplicas(
 			continue
 		}
 
-		// Do not delete while Detach or AddReplica is in progress.
+		// Do not delete while Detach, AddReplica or ChangeReplicaType is in progress.
 		if transitions.Contains(rvr.ID()) {
 			continue
 		}

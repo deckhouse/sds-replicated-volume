@@ -29,12 +29,29 @@ import (
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 )
 
+// rnePredicates wakes request creation and cancellation cleanup. Request status
+// and finalizer changes are not RV inputs.
+func rnePredicates() []predicate.Predicate {
+	return []predicate.Predicate{
+		predicate.Funcs{
+			UpdateFunc: func(e event.TypedUpdateEvent[client.Object]) bool {
+				if e.ObjectOld == nil || e.ObjectNew == nil {
+					return true
+				}
+				return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+			},
+			GenericFunc: func(_ event.TypedGenericEvent[client.Object]) bool { return false },
+		},
+	}
+}
+
 // rvPredicates returns predicates for ReplicatedVolume events.
 // Reacts to:
 // - Generation changes (spec updates)
 // - DeletionTimestamp changes (start of deletion)
 // - ReplicatedStorageClassLabelKey label changes
 // - Finalizers changes
+// - EvictionMoves changes (including late writes after cancellation)
 func rvPredicates() []predicate.Predicate {
 	return []predicate.Predicate{
 		predicate.TypedFuncs[client.Object]{
@@ -69,8 +86,14 @@ func rvPredicates() []predicate.Predicate {
 					return true
 				}
 
-				// Ignore pure status updates to avoid reconcile loops.
-				return false
+				oldRV, okOld := e.ObjectOld.(*v1alpha1.ReplicatedVolume)
+				newRV, okNew := e.ObjectNew.(*v1alpha1.ReplicatedVolume)
+				if !okOld || !okNew || oldRV == nil || newRV == nil {
+					return true
+				}
+				// The RNE deletion event can precede a stale RV writer's status patch.
+				// Observe that marker write too, even if no later child event arrives.
+				return !slices.Equal(oldRV.Status.EvictionMoves, newRV.Status.EvictionMoves)
 			},
 		},
 	}
@@ -312,12 +335,12 @@ func rvrPredicates() []predicate.Predicate {
 
 // rspPredicates returns predicates for ReplicatedStoragePool events.
 // Reacts to:
-// - EligibleNodesRevision changes (the eligible node set or the zone of one of them changed)
+// - EligibleNodesRevision changes (eligible nodes or any of their attributes changed)
 //
 // spec.zones is deliberately not watched: the field is immutable, so it cannot change on an
 // existing pool, and a pool created with different zones arrives as a Create event. The revision
-// is the only moving part, and it moves on exactly what this controller reads — the eligible
-// nodes and their zones (see areEligibleNodesEqual in rsp_controller).
+// is the change signal for eligible nodes, their zones, and placement flags including Evicting
+// (see areEligibleNodesEqual in rsp_controller).
 //
 // Deletion is not watched either. The watch exists to recompute placement from the pool's
 // eligible nodes, and a deleted pool has none; worse, the pass could not even get that far,

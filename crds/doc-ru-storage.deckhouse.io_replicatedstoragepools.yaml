@@ -166,6 +166,12 @@ spec:
                     agentReady:
                       description: |
                         Готов ли агент sds-replicated-volume на этом узле.
+                    evicting:
+                      description: |
+                        На узел есть запрос ReplicatedNodeEviction без отметки об удалении.
+                        Новые копии с данными и голосом (Diskful, LiminalDiskful, TieBreaker,
+                        ShadowDiskful) на него не размещаются; Access-реплики разрешены.
+                        Узел остаётся в списке допустимых узлов.
                     lvmVolumeGroups:
                       description: |
                         Список групп томов LVM, доступных на этом узле.

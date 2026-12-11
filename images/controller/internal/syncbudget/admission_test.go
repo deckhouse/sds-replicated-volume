@@ -18,10 +18,71 @@ package syncbudget_test
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
+	v1alpha1 "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/syncbudget"
 )
+
+func TestComputeActualClaimEviction(t *testing.T) {
+	rv := newRV(1, 0, 2, new(int8(0))) // Both configured copies are UpToDate.
+	rv.Name = "rv-a"
+	rv.Status.DatameshRevision = 1
+	rv.Status.Datamesh.Members = []v1alpha1.DatameshMember{
+		{Name: "rv-a-0", NodeName: "node-a", Type: v1alpha1.DatameshMemberTypeDiskful},
+		{Name: "rv-a-1", NodeName: "node-b", Type: v1alpha1.DatameshMemberTypeDiskful},
+	}
+	rv.Status.EvictionMoves = []v1alpha1.ReplicatedVolumeEvictionMove{{ReplicaName: "rv-a-0"}}
+	senderA := newRVR("node-a", v1alpha1.ReplicaTypeDiskful, v1alpha1.DiskStateUpToDate)
+	senderA.Name = "rv-a-0"
+	senderB := newRVR("node-b", v1alpha1.ReplicaTypeDiskful, v1alpha1.DiskStateUpToDate)
+	senderB.Name = "rv-a-1"
+	rvrs := []*v1alpha1.ReplicatedVolumeReplica{senderA, senderB}
+
+	if !syncbudget.MayClaim(rv) {
+		t.Fatal("a persisted marker must enter the queue before its replacement exists")
+	}
+	claim, ok := syncbudget.ComputeActualClaim(rv, rvrs, nil)
+	if !ok {
+		t.Fatal("a volume with an eviction move and senders must claim a slot")
+	}
+	if claim.Class != syncbudget.ClassEviction || claim.Name != "rv-a" {
+		t.Errorf("claim identity = (%v, %q), want (Eviction, rv-a)", claim.Class, claim.Name)
+	}
+	if want := map[string]int{"node-a": 1, "node-b": 1}; !maps.Equal(claim.NeededEnds, want) {
+		t.Errorf("NeededEnds = %v, want %v", claim.NeededEnds, want)
+	}
+
+	// The marker remains until the evictee leaves, but a completed resync needs no slot.
+	rv.Status.EvictionMoves[0].ReplacementName = "rv-a-2"
+	rv.Status.Datamesh.Members = append(rv.Status.Datamesh.Members,
+		v1alpha1.DatameshMember{Name: "rv-a-2", NodeName: "node-c", Type: v1alpha1.DatameshMemberTypeDiskful})
+	replacement := newRVR("node-c", v1alpha1.ReplicaTypeDiskful, v1alpha1.DiskStateUpToDate)
+	replacement.Name = "rv-a-2"
+	rvrs = append(rvrs, replacement)
+	rv.Status.EffectiveLayout.UpToDateVoters = 3
+	if syncbudget.MayClaim(rv) {
+		t.Error("an UpToDate replacement must release the claim")
+	}
+	if claim, ok := syncbudget.ComputeActualClaim(rv, rvrs, nil); ok {
+		t.Errorf("an UpToDate replacement still claims: %v", claim)
+	}
+	if ends := syncbudget.ComputeActualNeededEnds(rv, rvrs); len(ends) != 0 {
+		t.Errorf("an UpToDate replacement still needs ends: %v", ends)
+	}
+}
+
+func TestSortQueueDeficitBeforeEviction(t *testing.T) {
+	queue := []syncbudget.Claim{
+		{Class: syncbudget.ClassEviction, Name: "rv-a"},
+		{Class: syncbudget.ClassDeficit, Name: "rv-z"},
+	}
+	syncbudget.SortQueue(queue)
+	if got, want := []string{queue[0].Name, queue[1].Name}, []string{"rv-z", "rv-a"}; !slices.Equal(got, want) {
+		t.Errorf("queue order = %v, want %v", got, want)
+	}
+}
 
 // SubjectOccupancy must include the holds of the claims ahead of the subject and exclude the
 // subject's own increment; both obvious alternatives get one of those two wrong.
