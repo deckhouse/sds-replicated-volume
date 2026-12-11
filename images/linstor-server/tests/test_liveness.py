@@ -70,11 +70,11 @@ case "$*" in *storage-pool*) printf '%s' "$MOCK_POOLS_JSON";; *) printf '%s' "$M
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
 
-    def test_leader_rejects_linstor_error_and_invalid_json(self):
+    def test_starting_leader_passes_while_api_is_unavailable(self):
         for overrides in ({"MOCK_LINSTOR_STATUS": "1"}, {"MOCK_NODES_JSON": "invalid"}, {"MOCK_NODES_JSON": ""}):
             with self.subTest(overrides=overrides):
                 result = self.run_probe(**overrides)
-                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_leader_rejects_disconnected_satellite(self):
         pools = json.dumps([[{"reports": [{"message": "No active connection to satellite"}]}]])
