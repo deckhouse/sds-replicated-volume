@@ -1,0 +1,6 @@
+{{- $storageClassGuard := dict
+  "provisioners" (list "replicated.csi.storage.deckhouse.io")
+  "classKind" "ReplicatedStorageClass"
+  "message" "Direct modifications to the StorageClass (other than annotations) with the provisioner {provisioner} are not allowed. Please use ReplicatedStorageClass for such operations."
+}}
+{{ include "helm_lib_storage_class_guard_policy" (list . $storageClassGuard) }}
