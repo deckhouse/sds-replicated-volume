@@ -708,8 +708,8 @@ k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098 h1:z5+pcu1jTyKK5mNTe2/+x+
 k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098/go.mod h1:0/mqHCVhlumdJ3BhCfnjSZQE037nAhNodh1/hK0T8/I=
 k8s.io/mount-utils v0.37.3 h1:750Md23Iqhvq2VvPY95I8aHXJb3if7xbUIRnP16fEuA=
 k8s.io/mount-utils v0.37.3/go.mod h1:uGJRC7u42QGYbHlHxt/5J2rXrfgv3XNYU3I0ZXVnAck=
-k8s.io/utils v0.0.0-20261203222508-229abab9d2c4 h1:TL0qV6UR0NXfu0qHWMmZNYzvGCPlPDe9RI9MgUzbU80=
-k8s.io/utils v0.0.0-20261203222508-229abab9d2c4/go.mod h1:DdQ0BJxlQtuMlKDqdg7X5IMMQCXIk2b3d1/4M9OhUYo=
+k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd h1:3n5CYAudpjP/MsTxogR/suV8TSbrtPgDvh/hdaVfo+Q=
+k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd/go.mod h1:DdQ0BJxlQtuMlKDqdg7X5IMMQCXIk2b3d1/4M9OhUYo=
 mvdan.cc/gofumpt v0.9.2 h1:zsEMWL8SVKGHNztrx6uZrXdp7AX8r421Vvp23sz7ik4=
 mvdan.cc/gofumpt v0.9.2/go.mod h1:iB7Hn+ai8lPvofHd9ZFGVg2GOr8sBUw1QUWjNbmIL/s=
 mvdan.cc/unparam v0.0.0-20251027182757-5beb8c8f8f15 h1:ssMzja7PDPJV8FStj7hq9IKiuiKhgz9ErWw+m68e7DI=
