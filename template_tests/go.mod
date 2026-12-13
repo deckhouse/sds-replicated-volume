@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/deckhouse/sds-common-lib v0.29.0
-	helm.sh/helm/v3 v3.22.1
+	helm.sh/helm/v3 v3.22.2
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
