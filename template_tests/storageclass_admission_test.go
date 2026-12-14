@@ -55,7 +55,7 @@ func TestStorageClassPolicyAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	users := []string{"ordinary-user", "system:serviceaccount:d8-sds-replicated-volume:controller", "system:serviceaccount:d8-system:deckhouse"}
+	users := []string{"ordinary-user", "system:serviceaccount:d8-sds-replicated-volume:controller", "system:serviceaccount:d8-system:deckhouse", "dhctl"}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "storage-class-admission-test"},
 		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"},
@@ -76,6 +76,7 @@ func TestStorageClassPolicyAdmission(t *testing.T) {
 	user := impersonatedClient(t, env.Config, users[0])
 	controller := impersonatedClient(t, env.Config, users[1])
 	deckhouse := impersonatedClient(t, env.Config, users[2])
+	dhctl := impersonatedClient(t, env.Config, users[3])
 	const provisioner = "replicated.csi.storage.deckhouse.io"
 	blocked := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "blocked-create"}, Provisioner: provisioner}
 	deadline := time.Now().Add(20 * time.Second)
@@ -133,6 +134,16 @@ func TestStorageClassPolicyAdmission(t *testing.T) {
 	own.Labels = map[string]string{"example.com/key": "value"}
 	if _, err := deckhouse.StorageV1().StorageClasses().Update(ctx, own, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("Deckhouse exemption denied: %v", err)
+	}
+	// dhctl destroy deletes every StorageClass after it has removed the
+	// webhooks but not the admission policies; Deckhouse's own policies let
+	// the dhctl user through, and this one must as well.
+	destroyed := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "destroyed"}, Provisioner: provisioner}
+	if _, err := controller.StorageV1().StorageClasses().Create(ctx, destroyed, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("controller CREATE denied: %v", err)
+	}
+	if err := dhctl.StorageV1().StorageClasses().Delete(ctx, destroyed.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("dhctl DELETE denied: %v", err)
 	}
 	if err := controller.StorageV1().StorageClasses().Delete(ctx, own.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("controller DELETE denied: %v", err)
