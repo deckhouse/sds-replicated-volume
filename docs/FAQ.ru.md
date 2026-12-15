@@ -1446,9 +1446,11 @@ Diskless-реплика (реплика без диска) может показ
 
 Если ресурс уже находится в состоянии `InvalidConfiguration`, потому что его `reclaimPolicy` изменили на более ранней версии модуля, отменить изменение нельзя: `reclaimPolicy` теперь неизменяем. В этом случае пересоздайте ресурс.
 
-## При удалении ресурса ReplicatedStorageClass не удаляется его дочерний StorageClass в Kubernetes. Что делать?
+## При удалении ресурса ReplicatedStorageClass его дочерний StorageClass в Kubernetes сразу не удаляется. Что делать?
 
-Дочерний StorageClass удаляется только если статус ресурса [ReplicatedStorageClass](./cr.html#replicatedstorageclass) равен `Ready`. В противном случае нужно либо восстановить ресурс [ReplicatedStorageClass](./cr.html#replicatedstorageclass) до рабочего состояния, либо удалить StorageClass вручную.
+Это ожидаемое поведение: модуль сохраняет StorageClass, пока на него ссылаются PersistentVolume или несвязанные PersistentVolumeClaim. Ресурс [ReplicatedStorageClass](./cr.html#replicatedstorageclass) остаётся в фазе `Terminating`, а `status.message` называет блокирующие PersistentVolume/PersistentVolumeClaim (в новом control-plane condition `Ready` при этом также показывает `False` с причиной `InUse`). StorageClass удаляется автоматически вместе с финализатором ресурса, как только на него перестают ссылаться, — это проверяется раз в минуту. Чтобы ускорить это, удалите или перенесите указанные PersistentVolume/PersistentVolumeClaim; не удаляйте StorageClass вручную, пока он ещё используется.
+
+Только в LINSTOR control-plane: если ресурс находится в состоянии `InvalidConfiguration` (его spec не прошёл валидацию, либо его имя StorageClass уже было занято StorageClass другого провижинера), контроллер вообще не пытается удалить StorageClass — восстановите ресурс до рабочего состояния либо удалите StorageClass вручную.
 
 ## При попытке создать Storage Pool или StorageClass возникла ошибка, но в итоге необходимая сущность успешно создалась. Такое допустимо?
 
@@ -1958,7 +1960,7 @@ metadata:
 
 1. Если один из StorageClass модуля используется в кластере по умолчанию, назначьте классом по умолчанию другой, см. [Как назначить StorageClass по умолчанию?](#как-назначить-storageclass-по-умолчанию).
 
-1. Удалите ресурсы ReplicatedStorageClass. Их StorageClass контроллер удалит сам, см. [При удалении ресурса ReplicatedStorageClass не удаляется его дочерний StorageClass в Kubernetes. Что делать?](#при-удалении-ресурса-replicatedstorageclass-не-удаляется-его-дочерний-storageclass-в-kubernetes-что-делать).
+1. Удалите ресурсы ReplicatedStorageClass. Их StorageClass контроллер удалит сам, см. [При удалении ресурса ReplicatedStorageClass его дочерний StorageClass в Kubernetes сразу не удаляется. Что делать?](#при-удалении-ресурса-replicatedstorageclass-его-дочерний-storageclass-в-kubernetes-сразу-не-удаляется-что-делать).
 
    ```shell
    d8 k get replicatedstorageclasses.storage.deckhouse.io

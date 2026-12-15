@@ -1438,9 +1438,11 @@ Yes, this is the expected behavior. Changing the [`spec`](./cr.html#replicatedst
 
 If the resource is already in the `InvalidConfiguration` phase because its `reclaimPolicy` was changed on an earlier module version, the change cannot be reverted, since `reclaimPolicy` is now immutable. Recreate the resource instead.
 
-## When you delete a ReplicatedStorageClass resource, its child StorageClass in Kubernetes is not deleted. What can I do in this case?
+## When you delete a ReplicatedStorageClass resource, its child StorageClass in Kubernetes is not deleted right away. What can I do in this case?
 
-The child StorageClass is only deleted if the status of the [ReplicatedStorageClass](./cr.html#replicatedstorageclass) resource is `Ready`. Otherwise, you will need to either restore the [ReplicatedStorageClass](./cr.html#replicatedstorageclass) resource to a working state or delete the StorageClass yourself.
+This is expected: the module keeps the StorageClass while PersistentVolumes or unbound PersistentVolumeClaims still reference it. The [ReplicatedStorageClass](./cr.html#replicatedstorageclass) stays in the `Terminating` phase, and `status.message` names the blocking PersistentVolumes/PersistentVolumeClaims (with the new control plane, the `Ready` condition also reports `False` with reason `InUse`). The StorageClass is deleted automatically, together with the finalizer of the resource, once nothing references it any more — this is rechecked every minute. Delete or migrate the listed PersistentVolumes/PersistentVolumeClaims to speed this up; do not delete the StorageClass by hand while it is still in use.
+
+With the LINSTOR control plane only, if the resource is in the `InvalidConfiguration` phase (its spec failed validation, or its StorageClass name was already held by a StorageClass of another provisioner), the controller never attempts to delete the StorageClass at all: restore the resource to a working state, or delete the StorageClass yourself.
 
 ## I noticed that an error occurred when trying to create a Storage Pool / StorageClass, but in the end the necessary entity was successfully created. Is this behavior acceptable?
 
@@ -1932,7 +1934,7 @@ Remove the volumes and the classes while the module is still running:
 
 1. If one of the module's StorageClasses is the default one for the cluster, switch the default to another class, see [How do I set the default StorageClass?](#how-do-i-set-the-default-storageclass).
 
-1. Delete the ReplicatedStorageClass resources. The controller deletes their StorageClasses, see [When you delete a ReplicatedStorageClass resource, its child StorageClass in Kubernetes is not deleted. What can I do in this case?](#when-you-delete-a-replicatedstorageclass-resource-its-child-storageclass-in-kubernetes-is-not-deleted-what-can-i-do-in-this-case).
+1. Delete the ReplicatedStorageClass resources. The controller deletes their StorageClasses, see [When you delete a ReplicatedStorageClass resource, its child StorageClass in Kubernetes is not deleted right away. What can I do in this case?](#when-you-delete-a-replicatedstorageclass-resource-its-child-storageclass-in-kubernetes-is-not-deleted-right-away-what-can-i-do-in-this-case).
 
    ```shell
    d8 k get replicatedstorageclasses.storage.deckhouse.io

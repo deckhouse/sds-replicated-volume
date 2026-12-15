@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/deckhouse/sds-common-lib/fsreserve"
+	"github.com/deckhouse/sds-common-lib/inuse"
 	"github.com/deckhouse/sds-common-lib/logger"
 	srv "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/oldcontroller/config"
@@ -109,6 +110,10 @@ const (
 	RSCStorageClassVolumeSnapshotClassAnnotationKey   = "storage.deckhouse.io/volumesnapshotclass"
 	RSCStorageClassVolumeSnapshotClassAnnotationValue = "sds-replicated-volume"
 
+	// StorageClassInUseRequeueInterval is how often the controller checks whether PVs or unbound
+	// PVCs still block deleting or recreating the StorageClass of a ReplicatedStorageClass.
+	StorageClassInUseRequeueInterval = time.Minute
+
 	Created = "Ready"
 	Failed  = "InvalidConfiguration"
 
@@ -126,13 +131,20 @@ func NewReplicatedStorageClass(
 	log logger.Logger,
 ) (controller.Controller, error) {
 	cl := mgr.GetClient()
+	// apiReader is uncached and cluster-wide: the in-use check that gates deleting or recreating
+	// the StorageClass must see a PV or PVC the instant it is created, not after the cache catches up.
+	apiReader := mgr.GetAPIReader()
 
 	c, err := controller.New(ReplicatedStorageClassControllerName, mgr, controller.Options{
 		Reconciler: reconcile.Func(func(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 			log := log.Named("ReplicatedStorageClassReconciler")
 
 			log.Info(fmt.Sprintf("get event for ReplicatedStorageClass %s in reconciler", request.Name))
-			shouldRequeue, err := ReconcileReplicatedStorageClassEvent(ctx, cl, log, cfg, request)
+			shouldRequeue, err := ReconcileReplicatedStorageClassEvent(ctx, cl, apiReader, log, cfg, request)
+			if inuse.IsInUse(err) {
+				log.Info(fmt.Sprintf("StorageClass for ReplicatedStorageClass %s is still in use; will check again in %s: %s", request.Name, StorageClassInUseRequeueInterval, err))
+				return reconcile.Result{RequeueAfter: StorageClassInUseRequeueInterval}, nil
+			}
 			if err != nil {
 				log.Error("error in ReconcileReplicatedStorageClassEvent", logger.Err(err))
 			}
@@ -233,6 +245,7 @@ func NewReplicatedStorageClass(
 func ReconcileReplicatedStorageClassEvent(
 	ctx context.Context,
 	cl client.Client,
+	apiReader client.Reader,
 	log logger.Logger,
 	cfg *config.Options,
 	request reconcile.Request,
@@ -274,8 +287,10 @@ func ReconcileReplicatedStorageClassEvent(
 	if replicatedSC.DeletionTimestamp != nil {
 		log.Named("ReconcileReplicatedStorageClass").Info("ReplicatedStorageClass with name: " +
 			replicatedSC.Name + " is marked for deletion. Removing it.")
-		shouldRequeue, err := ReconcileDeleteReplicatedStorageClass(ctx, cl, log, replicatedSC, sc)
-		if err != nil {
+		shouldRequeue, err := ReconcileDeleteReplicatedStorageClass(ctx, cl, apiReader, log, replicatedSC, sc)
+		// An in-use error means ReconcileDeleteReplicatedStorageClass already recorded the correct
+		// status itself (Terminating, not Failed); the generic Failed overwrite below must not run.
+		if err != nil && !inuse.IsInUse(err) {
 			if updateErr := updateReplicatedStorageClassStatus(ctx, cl, log, replicatedSC, Failed, err.Error()); updateErr != nil {
 				err = errors.Join(err, updateErr)
 				err = fmt.Errorf("[ReconcileReplicatedStorageClassEvent] error after "+
@@ -287,8 +302,10 @@ func ReconcileReplicatedStorageClassEvent(
 	}
 
 	// Normal reconciliation
-	shouldRequeue, err := ReconcileReplicatedStorageClass(ctx, cl, log, cfg, replicatedSC, sc)
-	if err != nil {
+	shouldRequeue, err := ReconcileReplicatedStorageClass(ctx, cl, apiReader, log, cfg, replicatedSC, sc)
+	// An in-use error means ReconcileReplicatedStorageClass already recorded the correct status
+	// itself (Degraded, not Failed); the generic Failed overwrite below must not run.
+	if err != nil && !inuse.IsInUse(err) {
 		if updateErr := updateReplicatedStorageClassStatus(ctx, cl, log, replicatedSC, Failed, err.Error()); updateErr != nil {
 			err = errors.Join(err, updateErr)
 			err = fmt.Errorf("[ReconcileReplicatedStorageClassEvent] error after ReconcileReplicatedStorageClass"+
@@ -303,6 +320,7 @@ func ReconcileReplicatedStorageClassEvent(
 func ReconcileReplicatedStorageClass(
 	ctx context.Context,
 	cl client.Client,
+	apiReader client.Reader,
 	log logger.Logger,
 	cfg *config.Options,
 	replicatedSC *srv.ReplicatedStorageClass,
@@ -367,8 +385,15 @@ func ReconcileReplicatedStorageClass(
 	} else {
 		log.Info("StorageClass with name: Update " + replicatedSC.Name +
 			" storage class if needed.")
-		shouldRequeue, err := UpdateStorageClassIfNeeded(ctx, cl, log, newSC, oldSC, ignoredLabelPrefixes)
+		shouldRequeue, err := UpdateStorageClassIfNeeded(ctx, cl, apiReader, log, newSC, oldSC, ignoredLabelPrefixes)
 		if err != nil {
+			if inuse.IsInUse(err) {
+				if statusErr := updateReplicatedStorageClassStatus(ctx, cl, log, replicatedSC,
+					string(srv.ReplicatedStorageClassPhaseDegraded), err.Error()); statusErr != nil {
+					return true, errors.Join(err, statusErr)
+				}
+				return true, err
+			}
 			return shouldRequeue, fmt.Errorf("error updateStorageClassIfNeeded: %w", err)
 		}
 	}
@@ -400,6 +425,7 @@ func ReconcileReplicatedStorageClass(
 func ReconcileDeleteReplicatedStorageClass(
 	ctx context.Context,
 	cl client.Client,
+	apiReader client.Reader,
 	log logger.Logger,
 	replicatedSC *srv.ReplicatedStorageClass,
 	sc *storagev1.StorageClass,
@@ -410,12 +436,30 @@ func ReconcileDeleteReplicatedStorageClass(
 	case Failed:
 		log.Info("StorageClass with name: " + replicatedSC.Name +
 			" was not deleted because the ReplicatedStorageClass is in a Failed state. Deleting only finalizer.")
-	case Created:
+	// Terminating is this function's own phase for a previous attempt blocked by usage (see
+	// below): treat it exactly like Created so a retry keeps checking and deleting the StorageClass.
+	case Created, srv.ReplicatedStorageClassPhaseTerminating:
 		if sc == nil {
 			log.Info("StorageClass with name: " + replicatedSC.Name +
 				" no need to delete.")
 			break
 		}
+
+		usage, err := inuse.StorageClassUsage(ctx, apiReader, sc.Name)
+		if err != nil {
+			return true, fmt.Errorf("error checking StorageClass %s usage: %w", sc.Name, err)
+		}
+		if usage.InUse() {
+			log.Info("StorageClass with name: " + replicatedSC.Name +
+				" cannot be deleted because it is still in use.")
+			inUseErr := &inuse.Error{Resource: "StorageClass " + sc.Name, Usage: usage}
+			if statusErr := updateReplicatedStorageClassStatus(ctx, cl, log, replicatedSC,
+				string(srv.ReplicatedStorageClassPhaseTerminating), inUseErr.Error()); statusErr != nil {
+				return true, errors.Join(inUseErr, statusErr)
+			}
+			return true, inUseErr
+		}
+
 		log.Info("StorageClass with name: " + replicatedSC.Name +
 			" found. Deleting it.")
 
@@ -791,6 +835,7 @@ func canRecreateStorageClass(newSC, oldSC *storagev1.StorageClass) (bool, string
 func recreateStorageClassIfNeeded(
 	ctx context.Context,
 	cl client.Client,
+	apiReader client.Reader,
 	log logger.Logger,
 	newSC, oldSC *storagev1.StorageClass,
 ) (isRecreated, shouldRequeue bool, err error) {
@@ -811,6 +856,15 @@ func recreateStorageClassIfNeeded(
 		err := fmt.Errorf("[recreateStorageClassIfNeeded] The StorageClass cannot be recreated because "+
 			"its parameters are not equal: %s", msg)
 		return false, false, err
+	}
+
+	usage, err := inuse.StorageClassUsage(ctx, apiReader, oldSC.Name)
+	if err != nil {
+		return false, true, fmt.Errorf("[recreateStorageClassIfNeeded] error checking StorageClass %s usage: %w", oldSC.Name, err)
+	}
+	if usage.InUse() {
+		log.Info("StorageClass with name: " + oldSC.Name + " cannot be recreated because it is still in use.")
+		return false, true, &inuse.Error{Resource: "StorageClass " + oldSC.Name, Usage: usage}
 	}
 
 	log.Info("StorageClass will be recreated.")
@@ -917,6 +971,7 @@ func DoUpdateStorageClass(
 func UpdateStorageClassIfNeeded(
 	ctx context.Context,
 	cl client.Client,
+	apiReader client.Reader,
 	log logger.Logger,
 	newSC *storagev1.StorageClass,
 	oldSC *storagev1.StorageClass,
@@ -928,7 +983,7 @@ func UpdateStorageClassIfNeeded(
 	log.Trace(fmt.Sprintf("old StorageClass %+v", oldSC))
 	log.Trace(fmt.Sprintf("updated StorageClass %+v", newSC))
 
-	isRecreated, shouldRequeue, err := recreateStorageClassIfNeeded(ctx, cl, log, newSC, oldSC)
+	isRecreated, shouldRequeue, err := recreateStorageClassIfNeeded(ctx, cl, apiReader, log, newSC, oldSC)
 	if err != nil || isRecreated {
 		return shouldRequeue, err
 	}

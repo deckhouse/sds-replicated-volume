@@ -51,6 +51,7 @@ func BuildController(mgr manager.Manager) error {
 	rec := NewReconciler(cl)
 	rec.ignoredLabelPrefixes = cfg.StorageClassLabelIgnoredPrefixes()
 	rec.recorder = mgr.GetEventRecorder(RSCControllerName)
+	rec.apiReader = mgr.GetAPIReader()
 
 	return builder.ControllerManagedBy(mgr).
 		Named(RSCControllerName).

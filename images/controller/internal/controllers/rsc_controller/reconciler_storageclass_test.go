@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,6 +49,7 @@ var _ = Describe("reconcileStorageClass", func() {
 	newClient := func(objs ...client.Object) client.WithWatch {
 		scheme := runtime.NewScheme()
 		Expect(storagev1.AddToScheme(scheme)).To(Succeed())
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
 		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
 		return fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -216,6 +218,87 @@ var _ = Describe("reconcileStorageClass", func() {
 		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &sc)).To(Succeed())
 		Expect(sc.Parameters).NotTo(HaveKey("stale"))
 		Expect(sc.Parameters).To(HaveKeyWithValue(v1alpha1.CSIParamRSCNameKey, rsc.Name))
+	})
+
+	It("refuses to recreate a StorageClass used by a bound PV and requeues after a minute", func() {
+		own := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       rsc.Name,
+				Finalizers: []string{v1alpha1.StorageClassFinalizer},
+			},
+			Provisioner: v1alpha1.CSIProvisioner,
+			Parameters:  map[string]string{"stale": "true"},
+		}
+		pv := &corev1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv-1"},
+			Spec:       corev1.PersistentVolumeSpec{StorageClassName: rsc.Name},
+		}
+		deletes, creates := 0, 0
+		base := newClient(rsc, own, pv)
+		cl = interceptor.NewClient(base, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deletes++
+				return c.Delete(ctx, obj, opts...)
+			},
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				creates++
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		rec = NewReconciler(cl)
+
+		outcome := rec.reconcileStorageClass(ctx, rsc)
+		Expect(outcome.ShouldReturn()).To(BeTrue())
+		result, err := outcome.ToCtrl()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(storageClassInUseRequeueInterval))
+
+		Expect(deletes).To(BeZero())
+		Expect(creates).To(BeZero())
+
+		var sc storagev1.StorageClass
+		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &sc)).To(Succeed())
+		Expect(sc.Parameters).To(HaveKeyWithValue("stale", "true"))
+		Expect(sc.DeletionTimestamp).To(BeNil())
+
+		var updated v1alpha1.ReplicatedStorageClass
+		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &updated)).To(Succeed())
+		cond := obju.GetStatusCondition(&updated, v1alpha1.ReplicatedStorageClassCondReadyType)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(v1alpha1.ReplicatedStorageClassCondReadyReasonInUse))
+		Expect(cond.Message).To(ContainSubstring("pv-1"))
+		Expect(updated.Status.Phase).To(Equal(v1alpha1.ReplicatedStorageClassPhaseDegraded))
+	})
+
+	It("recreates the StorageClass once the blocking PV is gone", func() {
+		own := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       rsc.Name,
+				Finalizers: []string{v1alpha1.StorageClassFinalizer},
+			},
+			Provisioner: v1alpha1.CSIProvisioner,
+			Parameters:  map[string]string{"stale": "true"},
+		}
+		pv := &corev1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv-1"},
+			Spec:       corev1.PersistentVolumeSpec{StorageClassName: rsc.Name},
+		}
+		cl = newClient(rsc, own, pv)
+		rec = NewReconciler(cl)
+
+		Expect(rec.reconcileStorageClass(ctx, rsc).ShouldReturn()).To(BeTrue())
+		var sc storagev1.StorageClass
+		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &sc)).To(Succeed())
+		Expect(sc.Parameters).To(HaveKeyWithValue("stale", "true"))
+
+		Expect(cl.Delete(ctx, pv)).To(Succeed())
+		var updated v1alpha1.ReplicatedStorageClass
+		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &updated)).To(Succeed())
+
+		Expect(rec.reconcileStorageClass(ctx, &updated).ShouldReturn()).To(BeFalse())
+		Expect(cl.Get(ctx, client.ObjectKey{Name: rsc.Name}, &sc)).To(Succeed())
+		Expect(sc.Parameters).NotTo(HaveKey("stale"))
 	})
 
 	It("passes the volume cleanup method to the CSI driver as a parameter", func() {

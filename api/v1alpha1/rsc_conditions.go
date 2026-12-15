@@ -35,6 +35,7 @@ const (
 	ReplicatedStorageClassCondReadyType                            = "Ready"
 	ReplicatedStorageClassCondReadyReasonDegraded                  = "Degraded"                  // Accepted configuration stays in effect, but the storage pool or its eligible nodes have degraded.
 	ReplicatedStorageClassCondReadyReasonInsufficientEligibleNodes = "InsufficientEligibleNodes" // Not enough eligible nodes to accept the configuration.
+	ReplicatedStorageClassCondReadyReasonInUse                     = "InUse"                     // The StorageClass cannot be deleted or recreated because PVs or unbound PVCs still reference it.
 	ReplicatedStorageClassCondReadyReasonInvalidConfiguration      = "InvalidConfiguration"      // Configuration is invalid.
 	ReplicatedStorageClassCondReadyReasonReady                     = "Ready"                     // Storage class is ready.
 	ReplicatedStorageClassCondReadyReasonStorageClassConflict      = "StorageClassConflict"      // A StorageClass of another provisioner holds the name of the storage class.

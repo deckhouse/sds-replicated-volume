@@ -77,14 +77,17 @@ rules:
       - drbdresources/sensitive
     verbs: ["get", "list", "watch", "create", "patch"]
 
+  # "list" is for the uncached StorageClass in-use check (rsc_controller) before deleting or
+  # recreating a StorageClass: it must see unbound PVCs across every namespace.
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
 
   # Name workload pods in ReplicatedNodeEviction WaitingForPodToLeave (uncached reads).
+  # "list" is for the same StorageClass in-use check as above (cluster-wide PVs).
   - apiGroups: [""]
     resources: ["persistentvolumes"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]

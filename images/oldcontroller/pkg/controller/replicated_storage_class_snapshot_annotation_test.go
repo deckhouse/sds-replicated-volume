@@ -65,7 +65,7 @@ var _ = Describe("StorageClass volumesnapshotclass annotation", func() {
 	reconcileRSC := func(name string) {
 		cfg, err := config.NewConfig()
 		Expect(err).NotTo(HaveOccurred())
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, logger.NewNop(), cfg,
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, logger.NewNop(), cfg,
 			reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())

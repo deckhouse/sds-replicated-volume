@@ -1929,6 +1929,148 @@ var _ = Describe("Reconciler", func() {
 			Expect(client.IgnoreNotFound(err)).To(BeNil())
 		})
 
+		It("keeps the StorageClass and the finalizer while a bound PV still uses it", func() {
+			now := metav1.Now()
+			rsc := &v1alpha1.ReplicatedStorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "rsc-1",
+					Finalizers:        []string{v1alpha1.RSCControllerFinalizer},
+					DeletionTimestamp: &now,
+				},
+			}
+			sc := &storagev1.StorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "rsc-1",
+					Finalizers: []string{v1alpha1.StorageClassFinalizer},
+				},
+				Provisioner: v1alpha1.CSIProvisioner,
+			}
+			pv := &corev1.PersistentVolume{
+				ObjectMeta: metav1.ObjectMeta{Name: "pv-1"},
+				Spec:       corev1.PersistentVolumeSpec{StorageClassName: "rsc-1"},
+			}
+			cl = fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(rsc, sc, pv).
+				WithStatusSubresource(rsc).
+				Build()
+			rec = NewReconciler(cl)
+
+			ctx := flow.BeginRootReconcile(context.Background()).Ctx()
+			outcome := rec.reconcileDeletion(ctx, "rsc-1", rsc, nil)
+
+			Expect(outcome.Error()).To(BeNil())
+			Expect(outcome.ShouldReturn()).To(BeTrue())
+			result, err := outcome.ToCtrl()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(storageClassInUseRequeueInterval))
+
+			// The StorageClass and its finalizer must survive.
+			var updatedSC storagev1.StorageClass
+			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedSC)).To(Succeed())
+			Expect(updatedSC.Finalizers).To(ContainElement(v1alpha1.StorageClassFinalizer))
+			Expect(updatedSC.DeletionTimestamp).To(BeNil())
+
+			// The RSC finalizer must survive and the status must report InUse.
+			var updatedRSC v1alpha1.ReplicatedStorageClass
+			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedRSC)).To(Succeed())
+			Expect(updatedRSC.Finalizers).To(ContainElement(v1alpha1.RSCControllerFinalizer))
+			cond := obju.GetStatusCondition(&updatedRSC, v1alpha1.ReplicatedStorageClassCondReadyType)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(v1alpha1.ReplicatedStorageClassCondReadyReasonInUse))
+			Expect(cond.Message).To(ContainSubstring("pv-1"))
+			Expect(updatedRSC.Status.Phase).To(Equal(v1alpha1.ReplicatedStorageClassPhaseTerminating))
+		})
+
+		It("keeps the StorageClass while an unbound PVC still uses it", func() {
+			now := metav1.Now()
+			rsc := &v1alpha1.ReplicatedStorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "rsc-1",
+					Finalizers:        []string{v1alpha1.RSCControllerFinalizer},
+					DeletionTimestamp: &now,
+				},
+			}
+			sc := &storagev1.StorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "rsc-1",
+					Finalizers: []string{v1alpha1.StorageClassFinalizer},
+				},
+				Provisioner: v1alpha1.CSIProvisioner,
+			}
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", Namespace: "default"},
+				Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To("rsc-1")},
+				Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+			}
+			cl = fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(rsc, sc, pvc).
+				WithStatusSubresource(rsc).
+				Build()
+			rec = NewReconciler(cl)
+
+			ctx := flow.BeginRootReconcile(context.Background()).Ctx()
+			outcome := rec.reconcileDeletion(ctx, "rsc-1", rsc, nil)
+
+			Expect(outcome.Error()).To(BeNil())
+			Expect(outcome.ShouldReturn()).To(BeTrue())
+			result, err := outcome.ToCtrl()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(storageClassInUseRequeueInterval))
+
+			var updatedSC storagev1.StorageClass
+			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedSC)).To(Succeed())
+			Expect(updatedSC.DeletionTimestamp).To(BeNil())
+
+			var updatedRSC v1alpha1.ReplicatedStorageClass
+			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedRSC)).To(Succeed())
+			cond := obju.GetStatusCondition(&updatedRSC, v1alpha1.ReplicatedStorageClassCondReadyType)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal(v1alpha1.ReplicatedStorageClassCondReadyReasonInUse))
+			Expect(cond.Message).To(ContainSubstring("default/pvc-1"))
+		})
+
+		It("deletes the StorageClass and removes the finalizer once the blocking PV is gone", func() {
+			now := metav1.Now()
+			rsc := &v1alpha1.ReplicatedStorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "rsc-1",
+					Finalizers:        []string{v1alpha1.RSCControllerFinalizer},
+					DeletionTimestamp: &now,
+				},
+			}
+			sc := &storagev1.StorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "rsc-1",
+					Finalizers: []string{v1alpha1.StorageClassFinalizer},
+				},
+				Provisioner: v1alpha1.CSIProvisioner,
+			}
+			cl = fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(rsc, sc).
+				WithStatusSubresource(rsc).
+				Build()
+			rec = NewReconciler(cl)
+
+			ctx := flow.BeginRootReconcile(context.Background()).Ctx()
+			outcome := rec.reconcileDeletion(ctx, "rsc-1", rsc, nil)
+
+			Expect(outcome.Error()).To(BeNil())
+
+			var updatedSC storagev1.StorageClass
+			err := cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedSC)
+			Expect(err).To(HaveOccurred())
+			Expect(client.IgnoreNotFound(err)).To(BeNil())
+
+			var updatedRSC v1alpha1.ReplicatedStorageClass
+			err = cl.Get(context.Background(), client.ObjectKey{Name: "rsc-1"}, &updatedRSC)
+			Expect(err).To(HaveOccurred())
+			Expect(client.IgnoreNotFound(err)).To(BeNil())
+		})
+
 		It("does nothing when rsc is nil and no RSPs in usedBy", func() {
 			cl = fake.NewClientBuilder().
 				WithScheme(scheme).

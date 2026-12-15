@@ -363,7 +363,7 @@ spec:
                   - `PartiallyAligned` — часть томов не согласована с конфигурацией, и все автоматические исправления для них отключены;
                   - `Terminating` — storage class удаляется.
 
-                  > **Внимание.** LINSTOR control-plane устанавливает только `Ready` и `InvalidConfiguration`.
+                  > **Внимание.** LINSTOR control-plane устанавливает только `Ready`, `InvalidConfiguration`, `Degraded` (пересоздание StorageClass заблокировано PV или несвязанными PVC, которые всё ещё на него ссылаются) и `Terminating` (удаление StorageClass заблокировано так же).
               storagePoolBasedOnGeneration:
                 description: |
                   Поколение RSC, при котором было вычислено значение storagePoolName.

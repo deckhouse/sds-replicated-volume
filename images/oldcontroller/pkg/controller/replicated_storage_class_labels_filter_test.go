@@ -132,7 +132,7 @@ storageClassLabelIgnoredPrefixes:
 		Expect(cl.Create(ctx, &rsc)).To(Succeed())
 
 		request := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: rsc.Namespace, Name: rsc.Name}}
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -169,7 +169,7 @@ storageClassLabelIgnoredPrefixes:
 		rvBefore := scBefore.ResourceVersion
 
 		request := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: rsc.Namespace, Name: rsc.Name}}
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -186,7 +186,7 @@ storageClassLabelIgnoredPrefixes:
 		Expect(cl.Update(ctx, rsc)).To(Succeed())
 
 		request := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: rsc.Namespace, Name: rsc.Name}}
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -210,7 +210,7 @@ storageClassLabelIgnoredPrefixes:
 		Expect(cl.Create(ctx, &rsc)).To(Succeed())
 
 		request := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: rsc.Namespace, Name: rsc.Name}}
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 

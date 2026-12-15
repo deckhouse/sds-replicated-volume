@@ -677,7 +677,9 @@ type ReplicatedStorageClassStatus struct {
 	// - PartiallyAligned — some volumes are not aligned, and every automatic fix for them is disabled.
 	// - Terminating — the storage class is being deleted.
 	//
-	// > The LINSTOR control-plane sets only Ready and InvalidConfiguration.
+	// > The LINSTOR control-plane sets only Ready, InvalidConfiguration, Degraded (recreating the
+	// > StorageClass is blocked by PVs or unbound PVCs that still reference it) and Terminating
+	// > (deleting the StorageClass is blocked the same way).
 	// +kubebuilder:validation:Enum=Ready;WaitingForStoragePool;InsufficientNodes;InvalidConfiguration;Degraded;RollingOut;PartiallyAligned;Terminating
 	// +optional
 	Phase ReplicatedStorageClassPhase `json:"phase,omitempty"`

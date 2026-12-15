@@ -21,8 +21,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/deckhouse/sds-common-lib/inuse"
 	"github.com/deckhouse/sds-common-lib/logger"
 	srv "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/oldcontroller/pkg/controller"
@@ -84,7 +86,7 @@ var _ = Describe("StorageClass quorum parameters", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		newSC := controller.GetNewStorageClass(rsc, false, nil, srv.ReplicatedStoragePoolTypeLVMThin)
-		_, err = controller.UpdateStorageClassIfNeeded(context.Background(), cl, logger.NewNop(), newSC, current, nil)
+		_, err = controller.UpdateStorageClassIfNeeded(context.Background(), cl, cl, logger.NewNop(), newSC, current, nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		got, err := controller.GetStorageClass(context.Background(), cl, rsc.Name)
@@ -102,7 +104,35 @@ var _ = Describe("StorageClass quorum parameters", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		newSC := controller.GetNewStorageClass(newRSC("rsc-x", controller.ReplicationNone), false, nil, srv.ReplicatedStoragePoolTypeLVMThin)
-		_, err = controller.UpdateStorageClassIfNeeded(context.Background(), cl, logger.NewNop(), newSC, current, nil)
+		_, err = controller.UpdateStorageClassIfNeeded(context.Background(), cl, cl, logger.NewNop(), newSC, current, nil)
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("refuses to recreate a StorageClass that is still in use and leaves it unchanged", func() {
+		cl := newFakeClientWithStatusSubresource()
+		rsc := newRSC("rsc-r1", controller.ReplicationNone)
+
+		oldSC := controller.GenerateStorageClassFromReplicatedStorageClass(rsc, nil)
+		oldSC.Parameters[controller.StorageClassParamAutoQuorumKey] = controller.SuspendIo
+		oldSC.Parameters[controller.StorageClassParamAutoAddQuorumTieBreakerKey] = "true"
+		oldSC.Parameters[controller.StorageClassParamOnNoQuorumKey] = controller.SuspendIo
+		Expect(controller.CreateStorageClass(context.Background(), cl, oldSC)).To(Succeed())
+
+		pv := &v1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv-rsc-r1"},
+			Spec:       v1.PersistentVolumeSpec{StorageClassName: rsc.Name},
+		}
+		Expect(cl.Create(context.Background(), pv)).To(Succeed())
+
+		current, err := controller.GetStorageClass(context.Background(), cl, rsc.Name)
+		Expect(err).NotTo(HaveOccurred())
+
+		newSC := controller.GetNewStorageClass(rsc, false, nil, srv.ReplicatedStoragePoolTypeLVMThin)
+		_, err = controller.UpdateStorageClassIfNeeded(context.Background(), cl, cl, logger.NewNop(), newSC, current, nil)
+		Expect(inuse.IsInUse(err)).To(BeTrue())
+
+		got, err := controller.GetStorageClass(context.Background(), cl, rsc.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Parameters).To(HaveKeyWithValue(controller.StorageClassParamAutoQuorumKey, controller.SuspendIo))
 	})
 })

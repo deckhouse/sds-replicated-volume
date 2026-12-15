@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/sds-common-lib/fsreserve"
+	"github.com/deckhouse/sds-common-lib/inuse"
 	"github.com/deckhouse/sds-common-lib/logger"
 	srv "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/oldcontroller/config"
@@ -364,7 +366,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSCafterDelete.Finalizers).To(ContainElement(srv.RSCControllerFinalizerLegacy))
 		Expect(replicatedSCafterDelete.ObjectMeta.DeletionTimestamp).NotTo(BeNil())
 
-		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(requeue).To(BeFalse())
 
@@ -422,7 +424,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSCafterDelete.Finalizers).To(ContainElement(srv.RSCControllerFinalizerLegacy))
 		Expect(replicatedSCafterDelete.ObjectMeta.DeletionTimestamp).NotTo(BeNil())
 
-		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(requeue).To(BeFalse())
 
@@ -434,6 +436,153 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).To(HaveOccurred())
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 		Expect(sc).To(BeNil())
+	})
+
+	It("ReconcileReplicatedStorageClassEvent_Resource_exists_DeletionTimestamp_not_nil_StorageClass_used_by_bound_PV_keeps_StorageClass_and_finalizer", func() {
+		testName := generateTestName()
+		replicatedSC := validSpecReplicatedSCTemplate
+		replicatedSC.Name = testName
+		replicatedSC.Finalizers = []string{srv.RSCControllerFinalizerLegacy}
+		replicatedSC.Status.Phase = srv.ReplicatedStorageClassPhaseReady
+
+		request := reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: testNamespaceConst,
+				Name:      testName,
+			},
+		}
+
+		Expect(cl.Create(ctx, &replicatedSC)).To(Succeed())
+
+		virtualizationEnabled := false
+		scTemplate := controller.GetNewStorageClass(&replicatedSC, virtualizationEnabled, nil, srv.ReplicatedStoragePoolTypeLVMThin)
+		Expect(controller.CreateStorageClass(ctx, cl, scTemplate)).To(Succeed())
+
+		pv := &v1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv-" + testName},
+			Spec:       v1.PersistentVolumeSpec{StorageClassName: testName},
+		}
+		Expect(cl.Create(ctx, pv)).To(Succeed())
+
+		Expect(cl.Delete(ctx, &replicatedSC)).To(Succeed())
+
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
+		Expect(inuse.IsInUse(err)).To(BeTrue())
+		Expect(requeue).To(BeTrue())
+
+		// The StorageClass must survive: it is still in use.
+		sc, err := controller.GetStorageClass(ctx, cl, testName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sc).NotTo(BeNil())
+
+		// The ReplicatedStorageClass must keep its finalizer and report the blocker.
+		replicatedSCafter := srv.ReplicatedStorageClass{}
+		Expect(cl.Get(ctx, client.ObjectKey{Name: testName, Namespace: testNamespaceConst}, &replicatedSCafter)).To(Succeed())
+		Expect(replicatedSCafter.Finalizers).To(ContainElement(srv.RSCControllerFinalizerLegacy))
+		Expect(replicatedSCafter.Status.Phase).To(Equal(srv.ReplicatedStorageClassPhaseTerminating))
+		Expect(replicatedSCafter.Status.Message).To(ContainSubstring("pv-" + testName))
+
+		// Clean up so other tests are not affected by leftover objects.
+		Expect(cl.Delete(ctx, pv)).To(Succeed())
+		Expect(controller.DeleteStorageClass(ctx, cl, sc)).To(Succeed())
+	})
+
+	It("ReconcileReplicatedStorageClassEvent_Resource_exists_DeletionTimestamp_not_nil_StorageClass_used_by_unbound_PVC_keeps_StorageClass_and_finalizer", func() {
+		testName := generateTestName()
+		replicatedSC := validSpecReplicatedSCTemplate
+		replicatedSC.Name = testName
+		replicatedSC.Finalizers = []string{srv.RSCControllerFinalizerLegacy}
+		replicatedSC.Status.Phase = srv.ReplicatedStorageClassPhaseReady
+
+		request := reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: testNamespaceConst,
+				Name:      testName,
+			},
+		}
+
+		Expect(cl.Create(ctx, &replicatedSC)).To(Succeed())
+
+		virtualizationEnabled := false
+		scTemplate := controller.GetNewStorageClass(&replicatedSC, virtualizationEnabled, nil, srv.ReplicatedStoragePoolTypeLVMThin)
+		Expect(controller.CreateStorageClass(ctx, cl, scTemplate)).To(Succeed())
+
+		pvc := &v1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-" + testName, Namespace: "default"},
+			Spec:       v1.PersistentVolumeClaimSpec{StorageClassName: &testName},
+			Status:     v1.PersistentVolumeClaimStatus{Phase: v1.ClaimPending},
+		}
+		Expect(cl.Create(ctx, pvc)).To(Succeed())
+
+		Expect(cl.Delete(ctx, &replicatedSC)).To(Succeed())
+
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
+		Expect(inuse.IsInUse(err)).To(BeTrue())
+		Expect(requeue).To(BeTrue())
+
+		sc, err := controller.GetStorageClass(ctx, cl, testName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sc).NotTo(BeNil())
+
+		replicatedSCafter := srv.ReplicatedStorageClass{}
+		Expect(cl.Get(ctx, client.ObjectKey{Name: testName, Namespace: testNamespaceConst}, &replicatedSCafter)).To(Succeed())
+		Expect(replicatedSCafter.Finalizers).To(ContainElement(srv.RSCControllerFinalizerLegacy))
+		Expect(replicatedSCafter.Status.Message).To(ContainSubstring("default/pvc-" + testName))
+
+		Expect(cl.Delete(ctx, pvc)).To(Succeed())
+		Expect(controller.DeleteStorageClass(ctx, cl, sc)).To(Succeed())
+	})
+
+	It("ReconcileReplicatedStorageClassEvent_deletes_StorageClass_and_finalizer_once_blocking_PV_is_gone", func() {
+		testName := generateTestName()
+		replicatedSC := validSpecReplicatedSCTemplate
+		replicatedSC.Name = testName
+		replicatedSC.Finalizers = []string{srv.RSCControllerFinalizerLegacy}
+		replicatedSC.Status.Phase = srv.ReplicatedStorageClassPhaseReady
+
+		request := reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: testNamespaceConst,
+				Name:      testName,
+			},
+		}
+
+		Expect(cl.Create(ctx, &replicatedSC)).To(Succeed())
+
+		virtualizationEnabled := false
+		scTemplate := controller.GetNewStorageClass(&replicatedSC, virtualizationEnabled, nil, srv.ReplicatedStoragePoolTypeLVMThin)
+		Expect(controller.CreateStorageClass(ctx, cl, scTemplate)).To(Succeed())
+
+		pv := &v1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv-" + testName},
+			Spec:       v1.PersistentVolumeSpec{StorageClassName: testName},
+		}
+		Expect(cl.Create(ctx, pv)).To(Succeed())
+
+		Expect(cl.Delete(ctx, &replicatedSC)).To(Succeed())
+
+		// First pass: still in use, StorageClass survives.
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
+		Expect(inuse.IsInUse(err)).To(BeTrue())
+		Expect(requeue).To(BeTrue())
+		_, err = controller.GetStorageClass(ctx, cl, testName)
+		Expect(err).NotTo(HaveOccurred())
+
+		// The PV goes away.
+		Expect(cl.Delete(ctx, pv)).To(Succeed())
+
+		// Second pass: deletion completes on its own.
+		requeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requeue).To(BeFalse())
+
+		_, err = controller.GetStorageClass(ctx, cl, testName)
+		Expect(err).To(HaveOccurred())
+		Expect(errors.IsNotFound(err)).To(BeTrue())
+
+		err = cl.Get(ctx, client.ObjectKey{Name: testName, Namespace: testNamespaceConst}, &srv.ReplicatedStorageClass{})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.IsNotFound(err)).To(BeTrue())
 	})
 
 	It("ReconcileReplicatedStorageClassEvent_Resource_exists_DeletionTimestamp_not_nil_Status_failed_StorageClass_exists_Does_NOT_delete_StorageClass_Deletes_resource", func() {
@@ -477,7 +626,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSCafterDelete.Finalizers).To(ContainElement(srv.RSCControllerFinalizerLegacy))
 		Expect(replicatedSCafterDelete.ObjectMeta.DeletionTimestamp).NotTo(BeNil())
 
-		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(requeue).To(BeFalse())
 
@@ -515,7 +664,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 			}()
 		}
 
-		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		requeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(requeue).To(BeFalse())
 
@@ -547,7 +696,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(cl.Create(ctx, foreignSC)).To(Succeed())
 		Expect(cl.Create(ctx, &replicatedSC)).To(Succeed())
 
-		requeue, reconcileErr := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		requeue, reconcileErr := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(reconcileErr).To(HaveOccurred())
 		Expect(reconcileErr.Error()).To(ContainSubstring("e2e.example.com/foreign"))
 		Expect(requeue).To(BeFalse())
@@ -727,7 +876,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSC.Finalizers).To(BeNil())
 		Expect(replicatedSC.Spec.StoragePool).To(Equal(""))
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).To(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -771,7 +920,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 		Expect(storageClass).To(BeNil())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -797,7 +946,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -836,7 +985,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		err = controller.CreateStorageClass(ctx, cl, sc)
 		Expect(err).NotTo(HaveOccurred())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -894,7 +1043,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		err = controller.CreateStorageClass(ctx, cl, anotherSC)
 		Expect(err).NotTo(HaveOccurred())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).To(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 		Expect(err.Error()).To(Equal(failedMessage))
@@ -942,7 +1091,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		err = controller.CreateStorageClass(ctx, cl, oldSC)
 		Expect(err).NotTo(HaveOccurred())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -983,7 +1132,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		}
 		Expect(err).NotTo(HaveOccurred())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1103,7 +1252,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).To(HaveOccurred())
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1120,7 +1269,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1155,7 +1304,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).To(HaveOccurred())
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1172,7 +1321,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1213,7 +1362,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 
 		replicatedSC = getAndValidateNotReconciledRSC(ctx, cl, testName)
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1230,7 +1379,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1278,7 +1427,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 
 		replicatedSC = getAndValidateNotReconciledRSC(ctx, cl, testName)
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1295,7 +1444,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1344,7 +1493,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 
 		replicatedSC = getAndValidateNotReconciledRSC(ctx, cl, testName)
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1373,7 +1522,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = cl.Create(ctx, &replicatedSC)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 
 		configMap, err := getConfigMap(ctx, cl, validCFG.ControllerNamespace)
@@ -1401,7 +1550,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSC.Status.Phase).To(Equal(srv.ReplicatedStorageClassPhaseReady))
 
 		var shouldRequeue bool
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1418,7 +1567,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1467,7 +1616,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 
 		replicatedSC = getAndValidateNotReconciledRSC(ctx, cl, testName)
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1497,7 +1646,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = cl.Create(ctx, &replicatedSC)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 
 		configMap, err := getConfigMap(ctx, cl, validCFG.ControllerNamespace)
@@ -1525,7 +1674,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSC.Status.Phase).To(Equal(srv.ReplicatedStorageClassPhaseReady))
 
 		var shouldRequeue bool
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1544,7 +1693,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1593,7 +1742,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 
 		replicatedSC = getAndValidateNotReconciledRSC(ctx, cl, testName)
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1622,7 +1771,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = cl.Create(ctx, &replicatedSC)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 
 		configMap, err := getConfigMap(ctx, cl, validCFG.ControllerNamespace)
@@ -1650,7 +1799,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(replicatedSC.Status.Phase).To(Equal(srv.ReplicatedStorageClassPhaseReady))
 
 		var shouldRequeue bool
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1667,7 +1816,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1725,7 +1874,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(scResource.Annotations).NotTo(BeNil())
 		Expect(scResource.Annotations[controller.StorageClassVirtualizationAnnotationKey]).To(Equal(controller.StorageClassVirtualizationAnnotationValue))
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1756,7 +1905,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = cl.Create(ctx, &replicatedSC)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 
 		configMap, err := getConfigMap(ctx, cl, validCFG.ControllerNamespace)
@@ -1798,7 +1947,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(scResourceAfterUpdate.Annotations).To(Equal(map[string]string{controller.RSCStorageClassVolumeSnapshotClassAnnotationKey: controller.RSCStorageClassVolumeSnapshotClassAnnotationValue}))
 
 		var shouldRequeue bool
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1816,7 +1965,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1897,7 +2046,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(scResource.Annotations[controller.StorageClassVirtualizationAnnotationKey]).To(Equal(controller.StorageClassVirtualizationAnnotationValue))
 		Expect(scResource.Annotations[controller.RSCStorageClassVolumeSnapshotClassAnnotationKey]).To(Equal(controller.RSCStorageClassVolumeSnapshotClassAnnotationValue))
 
-		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err := controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -1934,7 +2083,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = cl.Create(ctx, &replicatedSC)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		_, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 
 		configMap, err := getConfigMap(ctx, cl, validCFG.ControllerNamespace)
@@ -1980,7 +2129,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(scResourceAfterUpdate.Annotations[controller.RSCStorageClassVolumeSnapshotClassAnnotationKey]).To(Equal(controller.RSCStorageClassVolumeSnapshotClassAnnotationValue))
 
 		var shouldRequeue bool
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -2000,7 +2149,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		replicatedSC = getAndValidateReconciledRSC(ctx, cl, testName)
 		Expect(replicatedSC.DeletionTimestamp).NotTo(BeNil())
 
-		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, log, validCFG, request)
+		shouldRequeue, err = controller.ReconcileReplicatedStorageClassEvent(ctx, cl, cl, log, validCFG, request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldRequeue).To(BeFalse())
 
@@ -2020,4 +2169,7 @@ var _ = Describe(controller.ReplicatedStorageClassControllerName, func() {
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 	})
 
+	It("StorageClassInUseRequeueInterval_is_about_a_minute", func() {
+		Expect(controller.StorageClassInUseRequeueInterval).To(Equal(time.Minute))
+	})
 })

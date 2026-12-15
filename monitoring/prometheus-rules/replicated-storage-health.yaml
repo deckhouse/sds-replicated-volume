@@ -87,6 +87,7 @@
           - `StorageClassConflict` — a StorageClass of another provisioner holds the name of the class.
           - `InsufficientEligibleNodes` — the storage pool `{{ $labels.storage_pool }}` does not offer enough nodes (or zones) for the replication and topology of the class.
           - `Degraded` — the class keeps its accepted configuration, but the nodes of the pool no longer satisfy it.
+          - `InUse` — the class needs its StorageClass deleted or recreated (it is being deleted, or an immutable field such as `reclaimPolicy` changed), but PersistentVolumes or unbound PersistentVolumeClaims still reference it; the message names them.
           - `WaitingForStoragePool` — the storage pool has not accepted the configuration of the class yet.
           - `Absent` — the controller has not published any status for the class since it was created.
 
@@ -108,5 +109,7 @@
           3. For `StorageClassConflict`, find the StorageClass with the name of the class and its provisioner (`kubectl get sc {{ $labels.name }}`); delete it or give the class another name.
 
           4. For `InvalidConfiguration`, fix the spec of the class as the message says.
+
+          5. For `InUse`, delete or migrate the PersistentVolumes and unbound PersistentVolumeClaims named in the message, or revert the spec change that required the StorageClass to be recreated; the class finishes on its own and is rechecked every minute.
 
           The alert resolves once the class is `Ready` again.

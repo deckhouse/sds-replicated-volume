@@ -40,6 +40,7 @@ import (
 
 	"github.com/deckhouse/sds-common-lib/conditions"
 	"github.com/deckhouse/sds-common-lib/fsreserve"
+	"github.com/deckhouse/sds-common-lib/inuse"
 	"github.com/deckhouse/sds-replicated-volume/api/objutilv1"
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/controller/internal/indexes"
@@ -52,6 +53,11 @@ import (
 
 type Reconciler struct {
 	cl client.Client
+	// apiReader is an uncached, cluster-wide reader for the in-use check that gates deleting or
+	// recreating the StorageClass: it must see a PV or PVC the instant it is created, not after
+	// the cache catches up. BuildController sets it to mgr.GetAPIReader(); NewReconciler defaults
+	// it to cl so tests that only wire a single fake client still get correct behavior.
+	apiReader client.Reader
 	// recorder records an Event on the RSC when a status patch moves its Ready
 	// condition. BuildController sets it; nil records nothing.
 	recorder             conditions.EventRecorder
@@ -62,10 +68,14 @@ type Reconciler struct {
 // a StorageClass of another provisioner checks whether the name is free.
 const storageClassConflictRequeueInterval = time.Minute
 
+// storageClassInUseRequeueInterval is how often an RSC whose StorageClass cannot be deleted or
+// recreated because PVs or unbound PVCs still reference it checks whether it is still in use.
+const storageClassInUseRequeueInterval = time.Minute
+
 var _ reconcile.Reconciler = (*Reconciler)(nil)
 
 func NewReconciler(cl client.Client) *Reconciler {
-	return &Reconciler{cl: cl}
+	return &Reconciler{cl: cl, apiReader: cl}
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -208,6 +218,24 @@ func (r *Reconciler) reconcileDeletion(
 		return rf.Fail(err)
 	}
 	if oldSC != nil && oldSC.Provisioner == v1alpha1.CSIProvisioner {
+		usage, err := inuse.StorageClassUsage(rf.Ctx(), r.apiReader, oldSC.Name)
+		if err != nil {
+			return rf.Fail(err)
+		}
+		if usage.InUse() {
+			msg := fmt.Sprintf("Cannot delete StorageClass %q: %s", oldSC.Name, usage)
+			if rsc != nil {
+				base := rsc.DeepCopy()
+				changed := applyReadyCondFalse(rsc, v1alpha1.ReplicatedStorageClassCondReadyReasonInUse, msg)
+				changed = applyPhase(rsc, v1alpha1.ReplicatedStorageClassPhaseTerminating, msg) || changed
+				if changed {
+					if err := r.patchRSCStatus(rf.Ctx(), rsc, base); err != nil {
+						return rf.Fail(err)
+					}
+				}
+			}
+			return rf.DoneAndRequeueAfter(storageClassInUseRequeueInterval)
+		}
 		if objutilv1.HasFinalizer(oldSC, v1alpha1.StorageClassFinalizer) {
 			base := oldSC.DeepCopy()
 			objutilv1.RemoveFinalizer(oldSC, v1alpha1.StorageClassFinalizer)
@@ -1085,7 +1113,8 @@ func computePhaseAndMessage(rsc *v1alpha1.ReplicatedStorageClass) (v1alpha1.Repl
 		case v1alpha1.ReplicatedStorageClassCondReadyReasonInvalidConfiguration,
 			v1alpha1.ReplicatedStorageClassCondReadyReasonStorageClassConflict:
 			return v1alpha1.ReplicatedStorageClassPhaseInvalidConfiguration, readyCond.Message
-		case v1alpha1.ReplicatedStorageClassCondReadyReasonDegraded:
+		case v1alpha1.ReplicatedStorageClassCondReadyReasonDegraded,
+			v1alpha1.ReplicatedStorageClassCondReadyReasonInUse:
 			return v1alpha1.ReplicatedStorageClassPhaseDegraded, readyCond.Message
 		}
 	}
@@ -1921,6 +1950,24 @@ func (r *Reconciler) reconcileStorageClass(ctx context.Context, rsc *v1alpha1.Re
 	}
 
 	if !isStorageClassSpecInSync(targetSC, oldSC) {
+		usage, err := inuse.StorageClassUsage(rf.Ctx(), r.apiReader, oldSC.Name)
+		if err != nil {
+			return rf.Fail(err)
+		}
+		if usage.InUse() {
+			base := rsc.DeepCopy()
+			changed := applyReadyCondFalse(rsc,
+				v1alpha1.ReplicatedStorageClassCondReadyReasonInUse,
+				fmt.Sprintf("Cannot recreate StorageClass %q: %s", oldSC.Name, usage))
+			phase, message := computePhaseAndMessage(rsc)
+			changed = applyPhase(rsc, phase, message) || changed
+			if changed {
+				if err := r.patchRSCStatus(rf.Ctx(), rsc, base); err != nil {
+					return rf.Fail(err)
+				}
+			}
+			return rf.DoneAndRequeueAfter(storageClassInUseRequeueInterval)
+		}
 		if objutilv1.HasFinalizer(oldSC, v1alpha1.StorageClassFinalizer) {
 			base := oldSC.DeepCopy()
 			objutilv1.RemoveFinalizer(oldSC, v1alpha1.StorageClassFinalizer)
