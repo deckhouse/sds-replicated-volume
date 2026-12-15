@@ -32,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -163,8 +164,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return outcome.ToCtrl()
 	}
 
+	// A terminating RSC keeps the StorageClass while PVs or unbound PVCs still use it.
+	inUseMessage, err := r.getTerminatingStorageClassInUseMessage(rf.Ctx(), rsc)
+	if err != nil {
+		return rf.Fail(err).ToCtrl()
+	}
+
 	// Take patch base before mutations.
 	base := rsc.DeepCopy()
+	prevReady := objutilv1.GetStatusCondition(rsc, v1alpha1.ReplicatedStorageClassCondReadyType)
+	if prevReady != nil {
+		prevReady = prevReady.DeepCopy()
+	}
 
 	eo := flow.MergeEnsures(
 		// Ensure storagePool name and condition are up to date.
@@ -176,19 +187,88 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// Ensure volume summary and conditions.
 		ensureVolumeSummaryAndConditions(rf.Ctx(), rsc, rvs),
 
+		// Report the StorageClass in use by PVs/PVCs while the RSC is terminating.
+		ensureStorageClassInUse(rf.Ctx(), rsc, inUseMessage, prevReady),
+
 		// Derive phase and message from conditions (must be last — reads conditions set above).
 		ensurePhaseAndMessage(rf.Ctx(), rsc),
 	)
 
-	// Patch if changed.
-	if eo.DidChange() {
+	// Patch if changed. ensureConfiguration may set Ready=True and ensureStorageClassInUse set it
+	// back, so a pass can report a change that leaves the status as it was.
+	if eo.DidChange() && !apiequality.Semantic.DeepEqual(base.Status, rsc.Status) {
 		if err := r.patchRSCStatus(rf.Ctx(), rsc, base); err != nil {
 			return rf.Fail(err).ToCtrl()
 		}
 	}
 
 	// Release storage pools that are no longer used.
-	return r.reconcileUnusedRSPs(rf.Ctx(), rsc, usedStoragePoolNames).ToCtrl()
+	outcome = r.reconcileUnusedRSPs(rf.Ctx(), rsc, usedStoragePoolNames)
+	if inUseMessage != "" {
+		// PVs and PVCs are not watched: check again later whether the StorageClass is still in use.
+		outcome = flow.MergeReconciles(outcome, rf.DoneAndRequeueAfter(storageClassInUseRequeueInterval))
+	}
+	return outcome.ToCtrl()
+}
+
+// getTerminatingStorageClassInUseMessage returns the Ready=False/InUse message when the RSC is
+// terminating and its StorageClass (of our provisioner) is still used by PVs or unbound PVCs.
+// Returns an empty string otherwise.
+func (r *Reconciler) getTerminatingStorageClassInUseMessage(
+	ctx context.Context,
+	rsc *v1alpha1.ReplicatedStorageClass,
+) (string, error) {
+	if rsc.DeletionTimestamp == nil {
+		return "", nil
+	}
+	sc, err := r.getStorageClass(ctx, rsc.Name)
+	if err != nil {
+		return "", err
+	}
+	if sc == nil || sc.Provisioner != v1alpha1.CSIProvisioner {
+		return "", nil
+	}
+	usage, err := inuse.StorageClassUsage(ctx, r.apiReader, sc.Name)
+	if err != nil {
+		return "", err
+	}
+	if !usage.InUse() {
+		return "", nil
+	}
+	return fmt.Sprintf("Cannot delete StorageClass %q: %s", sc.Name, usage), nil
+}
+
+// ensureStorageClassInUse sets Ready=False (InUse) while the terminating RSC waits for PVs or PVCs
+// of its StorageClass. An empty message means the StorageClass is not in use; nothing is changed.
+func ensureStorageClassInUse(
+	ctx context.Context,
+	rsc *v1alpha1.ReplicatedStorageClass,
+	inUseMessage string,
+	prevReady *metav1.Condition, // Ready as it was before this pass; may be nil
+) (outcome flow.EnsureOutcome) {
+	ef := flow.BeginEnsure(ctx, "storageclass-in-use")
+	defer ef.OnEnd(&outcome)
+
+	if inUseMessage == "" {
+		return ef.Ok()
+	}
+	msg := inUseMessage
+	if total := rsc.Status.Volumes.Total; total != nil && *total > 0 {
+		msg = fmt.Sprintf("%s; waiting for %d volume(s) to be deleted", msg, *total)
+	}
+	changed := applyReadyCondFalse(rsc, v1alpha1.ReplicatedStorageClassCondReadyReasonInUse, msg)
+
+	// ensureConfiguration sets Ready=True on every pass, which moved lastTransitionTime. Ready stays
+	// False across this pass, so keep the time the status last changed, whatever the reason or the
+	// message are (the contract of objutilv1.SetStatusCondition).
+	if prevReady != nil && prevReady.Status == metav1.ConditionFalse {
+		for i := range rsc.Status.Conditions {
+			if rsc.Status.Conditions[i].Type == v1alpha1.ReplicatedStorageClassCondReadyType {
+				rsc.Status.Conditions[i].LastTransitionTime = prevReady.LastTransitionTime
+			}
+		}
+	}
+	return ef.Ok().ReportChangedIf(changed)
 }
 
 // rscShouldBeDeleted returns true if the RSC is marked for deletion and has no RVs blocking it.
@@ -513,7 +593,8 @@ func needsConfigurationFormatMigration(rsc *v1alpha1.ReplicatedStorageClass) boo
 
 // reconcileMetadata ensures the controller finalizer is present.
 //
-// Precondition: RSC is not being deleted (deletion is handled by reconcileDeletion).
+// Precondition: RSC exists. A terminating RSC that still has volumes reaches this step too
+// (reconcileDeletion handles only a terminating RSC without volumes).
 //
 // Reconcile pattern: Conditional target evaluation
 func (r *Reconciler) reconcileMetadata(
@@ -1096,6 +1177,10 @@ func applyVolumesSatisfyEligibleNodesCondFalse(rsc *v1alpha1.ReplicatedStorageCl
 func computePhaseAndMessage(rsc *v1alpha1.ReplicatedStorageClass) (v1alpha1.ReplicatedStorageClassPhase, string) {
 	// 1. Deleting. The finalizer holds the class until its volumes are gone, so say what it waits for.
 	if rsc.DeletionTimestamp != nil {
+		if c := objutilv1.GetStatusCondition(rsc, v1alpha1.ReplicatedStorageClassCondReadyType); c != nil &&
+			c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReplicatedStorageClassCondReadyReasonInUse {
+			return v1alpha1.ReplicatedStorageClassPhaseTerminating, c.Message
+		}
 		if total := rsc.Status.Volumes.Total; total != nil && *total > 0 {
 			return v1alpha1.ReplicatedStorageClassPhaseTerminating,
 				fmt.Sprintf("Storage class is terminating; waiting for %d volume(s) to be deleted", *total)
@@ -1935,6 +2020,11 @@ func (r *Reconciler) reconcileStorageClass(ctx context.Context, rsc *v1alpha1.Re
 			}
 		}
 		return rf.DoneAndRequeueAfter(storageClassConflictRequeueInterval)
+	}
+
+	// A terminating RSC never creates or recreates its StorageClass; reconcileDeletion removes it.
+	if rsc.DeletionTimestamp != nil {
+		return rf.Continue()
 	}
 
 	targetSC, err := computeTargetStorageClass(rsc, oldSC, r.ignoredLabelPrefixes)

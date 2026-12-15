@@ -14,7 +14,7 @@ The controller reconciles `ReplicatedStorageClass` status with:
 6. **Conditions** — 4 conditions describing the current state
 7. **Phase and message** — operational state summary derived from conditions, deletion state, and rollout strategy state
 8. **Volume statistics** — counts of total, aligned, stale, and conflict volumes
-9. **Deletion cleanup** — releases RSP `usedBy` entries, deletes managed StorageClass, and removes finalizer on RSC deletion; the StorageClass delete (and, outside deletion, its recreate on an immutable spec change) is held back with `Ready=False`/`InUse` while PVs or unbound PVCs still reference it, and retried every minute
+9. **Deletion cleanup** — releases RSP `usedBy` entries, deletes managed StorageClass, and removes finalizer on RSC deletion; the StorageClass delete (and, outside deletion, its recreate on an immutable spec change) is held back with `Ready=False`/`InUse` while PVs or unbound PVCs still reference it, and retried every minute. While a terminating RSC still has volumes, the same usage check runs on the normal path and reports Ready=False/InUse (phase Terminating) without waiting for the volumes to go
 
 > **Note:** RSC does not calculate eligible nodes directly. It uses `RSP.Status.EligibleNodes` from the associated storage pool and validates them against topology and FTT/GMDR requirements.
 
@@ -152,7 +152,7 @@ metadata.generation`; that is the gate `rv_controller` uses to hand the configur
 | False | WaitingForStoragePool | Not accepted: waiting for the target RSP to become ready (message starts with `Pending: …`) |
 | False | InsufficientEligibleNodes | Not accepted: RSP eligible nodes do not meet topology and FTT/GMDR requirements (message starts with `Pending: …`) |
 | False | Degraded | Accepted, but the RSP is not ready (cause in `StoragePoolReady`) or its eligible nodes no longer meet the requirements (cause in the message); the message ends with `configuration generation N stays in effect` |
-| False | InUse | The StorageClass cannot be deleted (RSC is terminating) or recreated (an immutable spec field changed) because PVs or unbound PVCs still reference it; the message lists them. The controller checks again every minute and finishes automatically once they are gone |
+| False | InUse | The StorageClass cannot be deleted (RSC is terminating; reported while volumes still exist as well) or recreated (an immutable spec field changed) because PVs or unbound PVCs still reference it; the message lists them. The controller checks again every minute and finishes automatically once they are gone |
 
 A status patch that changes the status or the reason of Ready records one Kubernetes Event on the
 RSC (`patchRSCStatus`, `conditions.RecordTransition` of sds-common-lib): `Warning` when Ready turns
@@ -255,7 +255,7 @@ Phase derivation (evaluation order):
 
 | # | Phase | When | Operator action |
 |---|-------|------|-----------------|
-| 1 | **Terminating** | DeletionTimestamp set; the message names the number of volumes the finalizer still waits for, or — once all volumes are gone — the PVs/unbound PVCs still blocking the StorageClass delete (Ready=False/InUse) | Delete the remaining volumes, or the PVs/unbound PVCs named in the message |
+| 1 | **Terminating** | DeletionTimestamp set; the message names the number of volumes the finalizer still waits for; as soon as PVs/unbound PVCs still reference the StorageClass (even while volumes exist), Ready=False/InUse and the message names them (and the remaining volumes) | Delete the remaining volumes, or the PVs/unbound PVCs named in the message |
 | 2 | **InvalidConfiguration** | Ready=False/InvalidConfiguration or Ready=False/StorageClassConflict | Fix RSC spec; for a conflict, delete the other StorageClass or recreate the RSC under another name |
 | 3 | **Degraded** | Ready=False/Degraded, including the case where the StorageClass recreate is blocked by PVs/unbound PVCs still referencing it (Ready=False/InUse) | New volumes still get the configuration, but their replicas fit only on the nodes the pool still offers; check the RSP, LVGs and node health (see the message and `StoragePoolReady`), or delete/migrate the PVs/unbound PVCs named in the message |
 | 4 | **WaitingForStoragePool** | StoragePoolReady != True | New volumes wait; check RSP, LVGs, node health |
@@ -635,7 +635,7 @@ flowchart TD
 
 ### reconcileStorageClass Details
 
-**Purpose:** Creates or updates the Kubernetes StorageClass that corresponds to this RSC. SC name equals RSC name. When immutable spec fields differ (parameters, reclaimPolicy, volumeBindingMode), the SC is deleted and recreated — but only once an uncached, cluster-wide check (`sds-common-lib/inuse.StorageClassUsage`) confirms no PV or unbound PVC still references it; otherwise the old SC is left untouched and the RSC gets `Ready=False`/`InUse` with the blockers named in the message, requeued after a minute. A StorageClass of another provisioner is never changed or deleted: the RSC gets `Ready=False` with reason `StorageClassConflict`, and the controller checks again after a minute, as it does not watch StorageClasses.
+**Purpose:** Creates or updates the Kubernetes StorageClass that corresponds to this RSC. SC name equals RSC name. When immutable spec fields differ (parameters, reclaimPolicy, volumeBindingMode), the SC is deleted and recreated — but only once an uncached, cluster-wide check (`sds-common-lib/inuse.StorageClassUsage`) confirms no PV or unbound PVC still references it; otherwise the old SC is left untouched and the RSC gets `Ready=False`/`InUse` with the blockers named in the message, requeued after a minute. A terminating RSC never creates or recreates its StorageClass. A StorageClass of another provisioner is never changed or deleted: the RSC gets `Ready=False` with reason `StorageClassConflict`, and the controller checks again after a minute, as it does not watch StorageClasses.
 
 **Algorithm:**
 
