@@ -23,6 +23,7 @@ import linstor
 
 BASE_RES_PATH = "/var/lib/linstor.d/"
 RES_FILES_MASK = "*.res"
+LINSTOR_REQUEST_TIMEOUT_SECONDS = 60
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 
@@ -42,7 +43,10 @@ def singleton(class_):
 class LinstorConnection:
     def __init__(self, log_level) -> None:
         # In pod hardcoded. TODO: we can use linstor.Config.get_section('global') instead
-        self.__conn = linstor.Linstor("linstor+ssl://linstor.d8-sds-replicated-volume.svc:3371", timeout=5)
+        self.__conn = linstor.Linstor(
+            "linstor+ssl://linstor.d8-sds-replicated-volume.svc:3371",
+            timeout=LINSTOR_REQUEST_TIMEOUT_SECONDS,
+        )
         self.__conn.keyfile = '/etc/linstor/client/tls.key'
         self.__conn.cafile = '/etc/linstor/client/ca.crt'
         self.__conn.certfile = '/etc/linstor/client/tls.crt'
@@ -84,21 +88,23 @@ def process_res_files(log_level):
     logger.debug(f"get {len(res_files)} *.res files in {BASE_RES_PATH}")
 
     lin_con = LinstorConnection(log_level)
-    rest_reponse = lin_con.get_resource_list()
-    if rest_reponse.__class__ is list and rest_reponse[0].__class__ is linstor.responses.ResourceResponse:
-        rest_list = [r.name for r in rest_reponse[0].resources]
-        logger.debug(f"recived {len(rest_list)} from linstor rest api")
-    else:
-        rest_list = []
-        logger.debug("resource list from rest api is empty")
+    rest_response = lin_con.get_resource_list()
+    if not isinstance(rest_response, list) or not rest_response or not isinstance(
+        rest_response[0], linstor.responses.ResourceResponse
+    ):
+        logger.error("Skipping resource cleanup: no valid resource list from LINSTOR")
+        return
+
+    rest_list = {r.name for r in rest_response[0].resources}
+    logger.debug(f"received {len(rest_list)} resources from LINSTOR REST API")
 
     res_to_remove = [res for res in res_files if res.stem not in rest_list]
     logger.info(f"founded {len(res_to_remove)} resources to remove")
     for f in res_to_remove:
         try:
             f.unlink()
-        except:
-            logger.debug(f"coudnot remove {f.stem} file")
+        except OSError as exc:
+            logger.warning("Could not remove resource file %s: %s", f, exc)
             continue
 
 
