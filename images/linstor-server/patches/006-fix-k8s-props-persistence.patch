@@ -1,0 +1,30 @@
+diff --git a/controller/src/main/java/com/linbit/linstor/dbdrivers/PropsDbDriver.java b/controller/src/main/java/com/linbit/linstor/dbdrivers/PropsDbDriver.java
+index 8f73d46..94351fc 100644
+--- a/controller/src/main/java/com/linbit/linstor/dbdrivers/PropsDbDriver.java
++++ b/controller/src/main/java/com/linbit/linstor/dbdrivers/PropsDbDriver.java
+@@ -3,4 +3,5 @@
+ import com.linbit.linstor.annotation.SystemContext;
++import com.linbit.linstor.dbdrivers.DatabaseDriverInfo.DatabaseType;
+ import com.linbit.linstor.dbdrivers.interfaces.PropsCtrlDatabaseDriver;
+ import com.linbit.linstor.dbdrivers.interfaces.PropsDatabaseDriver.PropsDbEntry;
+ import com.linbit.linstor.dbdrivers.interfaces.updater.SingleColumnDatabaseDriver;
+@@ -50,7 +51,18 @@
+-        valueDriver = generateSingleColumnDriver(
++        SingleColumnDatabaseDriver<PropsDbEntry, String> generatedValueDriver = generateSingleColumnDriver(
+             PROP_VALUE,
+             propDbEntry -> propDbEntry.propValue,
+             Function.identity()
+         );
++        if (dbEngineRef.getType() == DatabaseType.K8S_CRD)
++        {
++            valueDriver = (oldEntry, newValue) -> generatedValueDriver.update(
++                new PropsDbEntry(oldEntry.propsInstance, oldEntry.propKey, newValue),
++                newValue
++            );
++        }
++        else
++        {
++            valueDriver = generatedValueDriver;
++        }
+         cachedPropsConMap = new HashMap<>();
+     }
