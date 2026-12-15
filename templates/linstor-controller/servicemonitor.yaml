@@ -9,9 +9,27 @@ metadata:
   {{- include "helm_lib_module_labels" (list $ (dict "prometheus" "main")) | nindent 2 }}
 spec:
   endpoints:
+  {{- range $endpoint := list (dict "job" "linstor-controller" "reports" false) (dict "job" "linstor-error-reports" "reports" true) }}
   - port: metrics
     scheme: https
     path: /metrics
+    params:
+      error_reports: [{{ $endpoint.reports | quote }}]
+      {{- if $endpoint.reports }}
+      resource: ["false"]
+      storage_pools: ["false"]
+    interval: 1m
+    scrapeTimeout: 15s
+    metricRelabelings:
+    - sourceLabels: [__name__]
+      regex: linstor_error_reports_count
+      action: keep
+      {{- else }}
+    metricRelabelings:
+    - sourceLabels: [__name__]
+      regex: linstor_error_reports_count
+      action: drop
+      {{- end }}
     bearerTokenSecret:
       name: "prometheus-token"
       key: "token"
@@ -21,12 +39,13 @@ spec:
     - regex: endpoint|namespace|pod|container
       action: labeldrop
     - targetLabel: job
-      replacement: linstor-controller
+      replacement: {{ $endpoint.job }}
     - targetLabel: tier
       replacement: cluster
     - sourceLabels: [__meta_kubernetes_endpointslice_endpoint_conditions_ready]
       regex: "true"
       action: keep
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: linstor-controller
