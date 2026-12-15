@@ -46,51 +46,48 @@ func RunReplicatedStorageClassWatcher(
 	lc *lapi.Client,
 	interval int,
 	log logger.Logger,
-) {
+) error {
 	cl := mgr.GetClient()
-	ctx := context.Background()
 
-	log.Named("RunReplicatedStorageClassWatcher").Info(fmt.Sprintf("the controller %s starts the work", ReplicatedStorageClassWatcherCtrlName))
+	log.Named("RunReplicatedStorageClassWatcher").Info(fmt.Sprintf("registering controller %s", ReplicatedStorageClassWatcherCtrlName))
 
-	go func() {
+	return mgr.Add(&periodicLeaderRunnable{interval: time.Second * time.Duration(interval), reconcile: func(ctx context.Context) {
 		log := log.Named("RunReplicatedStorageClassWatcher")
+		log.Info("starts reconciliation loop")
 
-		for {
-			time.Sleep(time.Second * time.Duration(interval))
-			log.Info("starts reconciliation loop")
-
-			rscs, err := GetAllReplicatedStorageClasses(ctx, cl)
-			if err != nil {
-				log.Error("unable to get all ReplicatedStorageClasses", logger.Err(err))
-				continue
-			}
-
-			sps, err := GetAllLinstorStoragePools(ctx, lc)
-			if err != nil {
-				log.Error("unable to get all Linstor Storage Pools", logger.Err(err))
-			}
-
-			nodeList, err := GetAllKubernetesNodes(ctx, cl)
-			if err != nil {
-				log.Error("unable to get all Kubernetes nodes", logger.Err(err))
-			}
-
-			storagePoolsNodes := SortNodesByStoragePool(nodeList, sps)
-			for spName, nodes := range storagePoolsNodes {
-				for _, node := range nodes {
-					log.Trace(fmt.Sprintf("storage Pool %s has node %s", spName, node.Name))
-				}
-			}
-
-			rspZones := GetReplicatedStoragePoolsZones(storagePoolsNodes)
-
-			healthyDSCs := ReconcileReplicatedStorageClassPools(ctx, cl, log, rscs, sps)
-			healthyDSCs = ReconcileReplicatedStorageClassZones(ctx, cl, log, healthyDSCs, rspZones)
-			ReconcileReplicatedStorageClassReplication(ctx, cl, log, healthyDSCs, storagePoolsNodes)
-
-			log.Info("ends reconciliation loop")
+		rscs, err := GetAllReplicatedStorageClasses(ctx, cl)
+		if err != nil {
+			log.Error("unable to get all ReplicatedStorageClasses", logger.Err(err))
+			return
 		}
-	}()
+
+		sps, err := GetAllLinstorStoragePools(ctx, lc)
+		if err != nil {
+			log.Error("unable to get all Linstor Storage Pools", logger.Err(err))
+			return
+		}
+
+		nodeList, err := GetAllKubernetesNodes(ctx, cl)
+		if err != nil {
+			log.Error("unable to get all Kubernetes nodes", logger.Err(err))
+			return
+		}
+
+		storagePoolsNodes := SortNodesByStoragePool(nodeList, sps)
+		for spName, nodes := range storagePoolsNodes {
+			for _, node := range nodes {
+				log.Trace(fmt.Sprintf("storage Pool %s has node %s", spName, node.Name))
+			}
+		}
+
+		rspZones := GetReplicatedStoragePoolsZones(storagePoolsNodes)
+
+		healthyDSCs := ReconcileReplicatedStorageClassPools(ctx, cl, log, rscs, sps)
+		healthyDSCs = ReconcileReplicatedStorageClassZones(ctx, cl, log, healthyDSCs, rspZones)
+		ReconcileReplicatedStorageClassReplication(ctx, cl, log, healthyDSCs, storagePoolsNodes)
+
+		log.Info("ends reconciliation loop")
+	}})
 }
 
 func SortNodesByStoragePool(nodeList *v1.NodeList, sps map[string][]lapi.StoragePool) map[string][]v1.Node {
