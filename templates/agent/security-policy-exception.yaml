@@ -1,3 +1,7 @@
+{{- $speDeckhouseVersion := ($.Values.global | default dict).deckhouseVersion | default $.Values.deckhouseVersion | default "" | toString }}
+{{- $speSupportsRussianJustification := or
+      (eq $speDeckhouseVersion "dev")
+      (and (regexMatch "^v?[0-9]+[.][0-9]+([.][0-9]+)?$" $speDeckhouseVersion) (semverCompare ">=1.79.0" $speDeckhouseVersion)) }}
 {{- if and .Values.sdsReplicatedVolume.internal.newControlPlane (include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException")) }}
 ---
 apiVersion: deckhouse.io/v1alpha1
@@ -13,26 +17,47 @@ spec:
       metadata:
         description: |
           Allow privileged mode for the agent container.
-          The agent drives the DRBD kernel module of the node with drbdsetup and drbdmeta: it creates DRBD devices on top of the node block devices, writes DRBD metadata to them, disables the DRBD usermode helper in sysfs and maintains the /dev/sdsrv symlinks. None of this is possible from an unprivileged container.
+          The agent drives the DRBD kernel module of the node with drbdsetup and drbdmeta: it creates DRBD devices on top of the node block devices, writes DRBD metadata to them, disables the DRBD usermode helper in sysfs and maintains the `/dev/sdsrv` symlinks. None of this is possible from an unprivileged container.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Агенту нужен привилегированный режим для управления модулем ядра DRBD через drbdsetup и drbdmeta.
+          Агент создаёт устройства DRBD на блочных устройствах узла, записывает метаданные, отключает
+          вспомогательную программу DRBD в sysfs и управляет символическими ссылками в `/dev/sdsrv`.
+        {{- end }}
     allowPrivilegeEscalation:
       allowedValue: true
       metadata:
         description: |
           Allow privilege escalation for the agent container.
           The container runs privileged, and a privileged container always runs with privilege escalation allowed.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Агент работает в привилегированном режиме, который допускает повышение привилегий.
+        {{- end }}
     runAsUser:
       allowedValues:
         - 0
       metadata:
         description: |
-          Allow running as root (UID 0) for the agent and drbd-prometheus-exporter containers.
-          The agent manages DRBD devices and metadata of the node, which requires root. drbd-reactor reads its configuration /etc/drbd-reactor.toml, which belongs to root with mode 0640 in the image; it drops all capabilities.
+          Allow running as `root` (UID `0`) for the agent and drbd-prometheus-exporter containers.
+          The agent manages DRBD devices and metadata of the node, which requires `root`. drbd-reactor reads its configuration `/etc/drbd-reactor.toml`, which belongs to `root` with mode `0640` in the image; it drops all capabilities.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Контейнеры агента и drbd-prometheus-exporter запускаются с UID `0`. Агенту нужны права `root` для
+          управления устройствами и метаданными DRBD на узле. Drbd-reactor читает файл `/etc/drbd-reactor.toml`,
+          доступный в образе только пользователю `root`, и отключает все возможности Linux.
+        {{- end }}
     runAsNonRoot:
       allowedValue: false
       metadata:
         description: |
-          Allow running as root for the agent and drbd-prometheus-exporter containers.
-          The agent manages DRBD devices and metadata of the node, which requires root. drbd-reactor reads its configuration, which only root can read in the image; it drops all capabilities.
+          Allow running as `root` for the agent and drbd-prometheus-exporter containers.
+          The agent manages DRBD devices and metadata of the node, which requires `root`. Drbd-reactor reads its configuration, which only root can read in the image; it drops all capabilities.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Агенту нужны права `root` для управления устройствами и метаданными DRBD. Drbd-reactor читает
+          конфигурацию, доступную в образе только пользователю `root`, и отключает все возможности Linux.
+        {{- end }}
   network:
     hostNetwork:
       allowedValue: true
@@ -40,25 +65,44 @@ spec:
         description: |
           Allow host network access for the agent Pod.
           DRBD replicates over the node network: the agent configures DRBD connections on the node addresses and checks that a port of the DRBD port range is free on the node by binding it before handing it to DRBD.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          DRBD реплицирует данные по сети узла. Агент настраивает подключения DRBD по адресам узла и проверяет
+          доступность порта из диапазона DRBD, прежде чем передать его DRBD.
+        {{- end }}
     hostPorts:
       - port: 4215
         protocol: TCP
         metadata:
           description: |
-            Port 4215 of the agent container, bound on the node because the Pod runs in the host network. The agent serves its metrics to Prometheus on it over HTTPS and checks every scrape for access to daemonsets/prometheus-metrics.
+            Port `4215` of the agent container, bound on the node because the Pod runs in the host network. The agent serves its metrics to Prometheus on it over HTTPS and checks every scrape for access to `daemonsets/prometheus-metrics`.
+          {{- if $speSupportsRussianJustification }}
+          descriptionRu: |-
+            Агент отдаёт Prometheus метрики по HTTPS на порту `4215` узла. Для каждого запроса проверяются права
+            доступа к `daemonsets/prometheus-metrics`.
+          {{- end }}
       - port: 4273
         protocol: TCP
         metadata:
           description: |
-            Port 4273 of kube-rbac-proxy-drbd, bound on the node because the Pod runs in the host network. It serves the DRBD metrics of drbd-reactor to Prometheus.
+            Port `4273` of kube-rbac-proxy-drbd, bound on the node because the Pod runs in the host network. It serves the DRBD metrics of drbd-reactor to Prometheus.
+          {{- if $speSupportsRussianJustification }}
+          descriptionRu: |-
+            Kube-rbac-proxy-drbd отдаёт Prometheus метрики drbd-reactor на порту `4273` узла.
+          {{- end }}
   volumes:
     types:
       allowedValues:
         - hostPath
       metadata:
         description: |
-          Allow hostPath volumes for the agent Pod.
+          Allow `hostPath` volumes for the agent Pod.
           The agent works with the block devices and the sysfs of the node and publishes stable device paths for the replicated volumes on the node.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Агент использует тома `hostPath` для доступа к блочным устройствам и sysfs, а также для публикации
+          постоянных путей устройств реплицируемых томов на узле.
+        {{- end }}
     hostPath:
       allowedValues:
         - path: /dev/
@@ -66,14 +110,28 @@ spec:
           metadata:
             description: |
               The block devices of the node, on which the agent creates DRBD devices and writes their metadata.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              Агент создаёт на блочных устройствах узла устройства DRBD и записывает их метаданные.
+            {{- end }}
         - path: /dev/sdsrv/
           readOnly: false
           metadata:
             description: |
-              The directory of the node where the agent keeps the /dev/sdsrv/<name> symlinks to the DRBD devices of the replicated volumes.
+              The directory of the node where the agent keeps the `/dev/sdsrv/<NAME>` symlinks to the DRBD devices of the replicated volumes.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              В этом каталоге агент хранит символические ссылки `/dev/sdsrv/<NAME>` на устройства DRBD
+              реплицируемых томов.
+            {{- end }}
         - path: /sys/
           readOnly: false
           metadata:
             description: |
               The sysfs of the node, read for the DRBD module version and block device attributes and written to disable the DRBD usermode helper.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              Агент читает версию модуля DRBD и атрибуты блочных устройств в sysfs узла и отключает через
+              sysfs вспомогательную программу DRBD.
+            {{- end }}
 {{- end }}

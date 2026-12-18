@@ -1,3 +1,7 @@
+{{- $speDeckhouseVersion := ($.Values.global | default dict).deckhouseVersion | default $.Values.deckhouseVersion | default "" | toString }}
+{{- $speSupportsRussianJustification := or
+      (eq $speDeckhouseVersion "dev")
+      (and (regexMatch "^v?[0-9]+[.][0-9]+([.][0-9]+)?$" $speDeckhouseVersion) (semverCompare ">=1.79.0" $speDeckhouseVersion)) }}
 {{- if and (not .Values.sdsReplicatedVolume.internal.newControlPlane) (include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException")) }}
 ---
 apiVersion: deckhouse.io/v1alpha1
@@ -14,33 +18,59 @@ spec:
         description: |
           Allow privileged mode for the linstor-satellite container.
           The LINSTOR satellite creates LVM volumes and DRBD devices on the node block devices with the LVM tooling and drbdsetup, and mounts the kernel modules directory of the node with bidirectional propagation. None of this is possible from an unprivileged container.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR satellite использует привилегированный режим для создания томов LVM и устройств DRBD на
+          блочных устройствах узла. Он запускает утилиты LVM и drbdsetup и монтирует каталог модулей ядра узла
+          с двунаправленным распространением монтирований.
+        {{- end }}
     allowPrivilegeEscalation:
       allowedValue: true
       metadata:
         description: |
           Allow privilege escalation for the linstor-satellite container.
           The container runs privileged, and a privileged container always runs with privilege escalation allowed.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR satellite работает в привилегированном режиме, который допускает повышение привилегий.
+        {{- end }}
     runAsUser:
       allowedValues:
         - 0
       metadata:
         description: |
-          Allow running as root (UID 0) for the linstor-node Pod.
-          The LINSTOR satellite manages LVM and DRBD on the node, which requires root. The other containers share the LINSTOR and drbd-reactor images, whose files are owned by root; they drop all capabilities.
+          Allow running as `root` (UID `0`) for the linstor-node Pod.
+          The LINSTOR satellite manages LVM and DRBD on the node, which requires `root`. The other containers share the LINSTOR and drbd-reactor images, whose files are owned by `root`; they drop all capabilities.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR satellite запускается с UID `0` для управления LVM и DRBD на узле. Другие контейнеры
+          используют образы LINSTOR и drbd-reactor с файлами, принадлежащими `root`, и отключают все возможности
+          Linux.
+        {{- end }}
     runAsNonRoot:
       allowedValue: false
       metadata:
         description: |
-          Allow running as root for the linstor-node Pod.
-          The LINSTOR satellite manages LVM and DRBD on the node, which requires root. The other containers share the LINSTOR and drbd-reactor images, whose files are owned by root; they drop all capabilities.
+          Allow running as `root` for the linstor-node Pod.
+          The LINSTOR satellite manages LVM and DRBD on the node, which requires `root`. The other containers share the LINSTOR and drbd-reactor images, whose files are owned by `root`; they drop all capabilities.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR satellite нужны права `root` для управления LVM и DRBD на узле. Другие контейнеры используют
+          образы LINSTOR и drbd-reactor с файлами, принадлежащими `root`, и отключают все возможности (capabilities) Linux.
+        {{- end }}
     seLinuxOptions:
       allowedValues:
         - level: s0
           type: spc_t
       metadata:
         description: |
-          Allow the spc_t SELinux type for the linstor-satellite container.
-          On nodes with SELinux enforcing, the satellite manages block devices, LVM metadata and kernel modules of the host, which the confined container types forbid.
+          Allow the `spc_t` SELinux type for the linstor-satellite container.
+          On nodes with SELinux `enforcing`, the satellite manages block devices, LVM metadata and kernel modules of the host, which the confined container types forbid.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          На узлах с SELinux в режиме `enforcing` тип `spc_t` позволяет LINSTOR satellite управлять блочными
+          устройствами, метаданными LVM и модулями ядра узла.
+        {{- end }}
   network:
     hostNetwork:
       allowedValue: true
@@ -48,25 +78,42 @@ spec:
         description: |
           Allow host network access for the linstor-node Pod.
           DRBD replicates over the node network, and the LINSTOR controller reaches the satellite on the node address.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          DRBD реплицирует данные по сети узла, а LINSTOR-контроллер подключается к satellite по адресу узла.
+        {{- end }}
     hostPorts:
       - port: 3367
         protocol: TCP
         metadata:
           description: |
-            Port 3367 of the LINSTOR satellite, bound on the node because the Pod runs in the host network. The LINSTOR controller connects to it over TLS.
+            Port `3367` of the LINSTOR satellite, bound on the node because the Pod runs in the host network. The LINSTOR controller connects to it over TLS.
+          {{- if $speSupportsRussianJustification }}
+          descriptionRu: |-
+            LINSTOR-контроллер подключается к satellite по TLS на порту `3367` узла.
+          {{- end }}
       - port: 4215
         protocol: TCP
         metadata:
           description: |
-            Port 4215, bound on the node because the Pod runs in the host network. kube-rbac-proxy serves the DRBD metrics of drbd-reactor on it to Prometheus.
+            Port `4215`, bound on the node because the Pod runs in the host network. kube-rbac-proxy serves the DRBD metrics of drbd-reactor on it to Prometheus.
+          {{- if $speSupportsRussianJustification }}
+          descriptionRu: |-
+            Kube-rbac-proxy отдаёт Prometheus метрики DRBD от drbd-reactor на порту `4215` узла.
+          {{- end }}
   volumes:
     types:
       allowedValues:
         - hostPath
       metadata:
         description: |
-          Allow hostPath volumes for the linstor-node Pod.
+          Allow `hostPath` volumes for the linstor-node Pod.
           The LINSTOR satellite works with the block devices, the sysfs, the cgroups, the kernel modules and the LVM lock directory of the node.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR satellite использует тома `hostPath` для доступа к блочным устройствам, sysfs, cgroup, модулям
+          ядра и каталогу блокировок LVM на узле.
+        {{- end }}
     hostPath:
       allowedValues:
         - path: /dev/
@@ -74,24 +121,46 @@ spec:
           metadata:
             description: |
               The block devices of the node, on which the satellite creates LVM volumes and DRBD devices.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              LINSTOR satellite создаёт на этих блочных устройствах узла тома LVM и устройства DRBD.
+            {{- end }}
         - path: /sys/
           readOnly: false
           metadata:
             description: |
               The sysfs of the node, used by the LVM tooling and DRBD to discover and configure block devices.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              Утилиты LVM и DRBD используют sysfs узла для обнаружения и настройки блочных устройств.
+            {{- end }}
         - path: /sys/fs/cgroup
           readOnly: false
           metadata:
             description: |
               The cgroup filesystem of the node, which the LVM tooling run by the satellite expects to find.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              Утилитам LVM, которые запускает LINSTOR satellite, нужна файловая система cgroup узла.
+            {{- end }}
         - path: /lib/modules/
           readOnly: false
           metadata:
             description: |
               The kernel modules directory of the node, which the satellite and the LVM and DRBD tooling it runs use to check and load kernel modules.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              LINSTOR satellite и запускаемые им утилиты LVM и DRBD используют каталог модулей ядра узла для
+              проверки и загрузки модулей.
+            {{- end }}
         - path: /run/lock/lvm
           readOnly: false
           metadata:
             description: |
-              The LVM lock directory of the node. The satellite locks volume groups there, so its LVM commands and the ones the sds-node-configurator agent runs on the node do not change the same volume group at the same time.
+              The LVM lock directory of the node. The satellite locks volume groups there, so its LVM commands and the ones the `sds-node-configurator` agent runs on the node do not change the same volume group at the same time.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              LINSTOR satellite блокирует группы томов в этом каталоге, чтобы его команды LVM и команды агента
+              `sds-node-configurator` не изменяли одну группу томов одновременно.
+            {{- end }}
 {{- end }}

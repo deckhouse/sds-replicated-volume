@@ -1,3 +1,7 @@
+{{- $speDeckhouseVersion := ($.Values.global | default dict).deckhouseVersion | default $.Values.deckhouseVersion | default "" | toString }}
+{{- $speSupportsRussianJustification := or
+      (eq $speDeckhouseVersion "dev")
+      (and (regexMatch "^v?[0-9]+[.][0-9]+([.][0-9]+)?$" $speDeckhouseVersion) (semverCompare ">=1.79.0" $speDeckhouseVersion)) }}
 {{- if and (not .Values.sdsReplicatedVolume.internal.newControlPlane) (include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException")) }}
 ---
 apiVersion: deckhouse.io/v1alpha1
@@ -13,12 +17,22 @@ spec:
         - 0
       metadata:
         description: |
-          Allow running as root (UID 0) for the linstor-controller container.
-          The LINSTOR controller uses the same root-owned image as the satellite and has only ever run as root. It drops all capabilities, so root gives it nothing beyond the ownership of its own files.
+          Allow running as `root` (UID `0`) for the linstor-controller container.
+          The LINSTOR controller uses the same `root`-owned image as the satellite and has only ever run as `root`. It drops all capabilities, so root gives it nothing beyond the ownership of its own files.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR-контроллер использует тот же образ, что и satellite. Файлы образа принадлежат `root`, а
+          контроллер запускается с UID `0` и отключает все возможности (capabilities) Linux.
+        {{- end }}
     runAsNonRoot:
       allowedValue: false
       metadata:
         description: |
-          Allow running as root for the linstor-controller container.
-          The LINSTOR controller uses the same root-owned image as the satellite and has only ever run as root. It drops all capabilities.
+          Allow running as `root` for the linstor-controller container.
+          The LINSTOR controller uses the same `root`-owned image as the satellite and has only ever run as `root`. It drops all capabilities.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          LINSTOR-контроллер использует тот же образ, что и satellite. Файлы образа принадлежат `root`, а
+          контроллер отключает все возможности Linux.
+        {{- end }}
 {{- end }}

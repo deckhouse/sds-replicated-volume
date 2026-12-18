@@ -1,3 +1,7 @@
+{{- $speDeckhouseVersion := ($.Values.global | default dict).deckhouseVersion | default $.Values.deckhouseVersion | default "" | toString }}
+{{- $speSupportsRussianJustification := or
+      (eq $speDeckhouseVersion "dev")
+      (and (regexMatch "^v?[0-9]+[.][0-9]+([.][0-9]+)?$" $speDeckhouseVersion) (semverCompare ">=1.79.0" $speDeckhouseVersion)) }}
 {{- if and .Values.sdsReplicatedVolume.internal.newControlPlane (include "helm_lib_api_version_exists" (list . "deckhouse.io/v1alpha1/SecurityPolicyException")) }}
 {{- if not (contains "all_completed" (default "" .Values.sdsReplicatedVolume.internal.controlPlaneMigration)) }}
 ---
@@ -14,14 +18,26 @@ spec:
         - 0
       metadata:
         description: |
-          Allow running as root (UID 0) for the create-migrator-directory init container.
-          It creates /opt/deckhouse/tmp/linstor-migrator in the root-owned /opt/deckhouse/tmp of the node and hands it to the deckhouse user (64535) with mode 0700, so the migrator itself runs as that user.
+          Allow running as `root` (UID `0`) for the create-migrator-directory init container.
+          It creates `/opt/deckhouse/tmp/linstor-migrator` in the `root`-owned `/opt/deckhouse/tmp` of the node and hands it to the `deckhouse` user (`64535`) with mode `0700`, so the migrator itself runs as that user.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Инициализирующий контейнер create-migrator-directory запускается с UID `0` и создаёт каталог
+          `/opt/deckhouse/tmp/linstor-migrator` в принадлежащем `root` каталоге узла. Контейнер назначает
+          владельцем пользователя `deckhouse` с UID `64535` и устанавливает права `0700`, чтобы мигратор работал от
+          этого пользователя.
+        {{- end }}
     runAsNonRoot:
       allowedValue: false
       metadata:
         description: |
-          Allow running as root for the create-migrator-directory init container.
-          It creates the migrator directory in the root-owned /opt/deckhouse/tmp of the node and hands it to the deckhouse user.
+          Allow running as `root` for the create-migrator-directory init container.
+          It creates the migrator directory in the `root`-owned `/opt/deckhouse/tmp` of the node and hands it to the `deckhouse` user.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Инициализирующий контейнер create-migrator-directory создаёт каталог мигратора в принадлежащем `root`
+          каталоге `/opt/deckhouse/tmp` и назначает владельцем пользователя `deckhouse`.
+        {{- end }}
     capabilities:
       allowedValues:
         add:
@@ -29,22 +45,38 @@ spec:
           - FOWNER
       metadata:
         description: |
-          Allow the CHOWN and FOWNER capabilities for the create-migrator-directory init container.
-          It drops all capabilities and adds back only these two: CHOWN to hand the directory to the deckhouse user, FOWNER to reset the mode of the directory on a re-run, when it already belongs to that user.
+          Allow the `CHOWN` and `FOWNER` capabilities for the create-migrator-directory init container.
+          It drops all capabilities and adds back only these two: `CHOWN` to hand the directory to the `deckhouse` user, `FOWNER` to reset the mode of the directory on a re-run, when it already belongs to that user.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Init-контейнер отключает все возможности (capabilities) Linux и добавляет `CHOWN` для назначения
+          владельца каталога и `FOWNER` для изменения прав при повторном запуске, когда каталог уже принадлежит
+          пользователю `deckhouse`.
+        {{- end }}
   volumes:
     types:
       allowedValues:
         - hostPath
       metadata:
         description: |
-          Allow hostPath volumes for the control-plane-migrator Pod.
+          Allow `hostPath` volumes for the control-plane-migrator Pod.
           The migrator keeps its log and a backup of the LINSTOR database resources in a directory of the master node, so they outlive the Job Pods.
+        {{- if $speSupportsRussianJustification }}
+        descriptionRu: |-
+          Мигратор использует том `hostPath` для журнала и резервной копии ресурсов базы данных LINSTOR на узле
+          управления. Эти данные сохраняются после завершения подов задания.
+        {{- end }}
     hostPath:
       allowedValues:
         - path: /opt/deckhouse/tmp
           readOnly: false
           metadata:
             description: |
-              The Deckhouse temporary directory of the node, where the migrator keeps /opt/deckhouse/tmp/linstor-migrator.
+              The Deckhouse Platform temporary directory of the node, where the migrator keeps `/opt/deckhouse/tmp/` linstor-migrator.
+            {{- if $speSupportsRussianJustification }}
+            descriptionRu: |-
+              В этом временном каталоге Deckhouse Platform на узле мигратор хранит каталог
+              `/opt/deckhouse/tmp/linstor-migrator`.
+            {{- end }}
 {{- end }}
 {{- end }}
