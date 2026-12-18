@@ -3007,18 +3007,18 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 	// newOperationalTieBreaker builds a tie-breaker RVR that satisfies every readiness gate:
 	// current datamesh revision, DRBDConfigured=True, and a Connected report for each diskful peer.
-	newOperationalTieBreaker := func(id uint8, nodeName string, peerIDs ...uint8) *v1alpha1.ReplicatedVolumeReplica {
+	newOperationalTieBreaker := func() *v1alpha1.ReplicatedVolumeReplica {
 		rvr := &v1alpha1.ReplicatedVolumeReplica{
-			ObjectMeta: metav1.ObjectMeta{Name: rvrName(id), Finalizers: []string{v1alpha1.RVControllerFinalizer}},
+			ObjectMeta: metav1.ObjectMeta{Name: rvrName(2), Finalizers: []string{v1alpha1.RVControllerFinalizer}},
 			Spec: v1alpha1.ReplicatedVolumeReplicaSpec{
-				ReplicatedVolumeName: "rv-1", Type: v1alpha1.ReplicaTypeTieBreaker, NodeName: nodeName,
+				ReplicatedVolumeName: "rv-1", Type: v1alpha1.ReplicaTypeTieBreaker, NodeName: "node-3",
 			},
 			Status: v1alpha1.ReplicatedVolumeReplicaStatus{
 				DatameshRevision: 1,
 				Addresses:        []v1alpha1.DRBDResourceAddressStatus{{SystemNetworkName: "Internal"}},
 			},
 		}
-		for _, peerID := range peerIDs {
+		for _, peerID := range []uint8{0, 1} {
 			rvr.Status.Peers = append(rvr.Status.Peers, v1alpha1.ReplicatedVolumeReplicaStatusPeerStatus{
 				Name: rvrName(peerID), Type: v1alpha1.ReplicaTypeDiskful,
 				ConnectionState: v1alpha1.ConnectionStateConnected,
@@ -3058,7 +3058,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 		d0 := newReadyDiskful(0, "node-1", v1alpha1.DiskStateInconsistent, 1)
 		d1 := newReadyDiskful(1, "node-2", v1alpha1.DiskStateInconsistent, 0)
-		tb := newOperationalTieBreaker(2, "node-3", 0, 1)
+		tb := newOperationalTieBreaker()
 		tb.Status.DatameshRevision = 0
 		tb.Status.Peers = nil
 
@@ -3091,7 +3091,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 		d0 := newReadyDiskful(0, "node-1", v1alpha1.DiskStateUpToDate, 1)
 		d1 := newReadyDiskful(1, "node-2", v1alpha1.DiskStateUpToDate, 0)
-		tb := newOperationalTieBreaker(2, "node-3", 0, 1)
+		tb := newOperationalTieBreaker()
 		tb.Status.DatameshRevision = 0
 		tb.Status.Peers = nil
 
@@ -3117,7 +3117,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 		d0 := newReadyDiskful(0, "node-1", v1alpha1.DiskStateUpToDate, 1)
 		d1 := newReadyDiskful(1, "node-2", v1alpha1.DiskStateUpToDate, 0)
-		tb := newOperationalTieBreaker(2, "node-3", 0, 1)
+		tb := newOperationalTieBreaker()
 
 		cl := newClientBuilder(scheme).
 			WithObjects(rv, rsc, rsp, d0, d1, tb, newSucceededBootstrapOp()).
@@ -3143,7 +3143,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 		d0 := newReadyDiskful(0, "node-1", v1alpha1.DiskStateUpToDate, 1)
 		d1 := newReadyDiskful(1, "node-2", v1alpha1.DiskStateUpToDate, 0)
-		tb := newOperationalTieBreaker(2, "node-3", 0, 1)
+		tb := newOperationalTieBreaker()
 		tb.Status.Peers = nil // connections lost during bootstrap
 
 		cl := newClientBuilder(scheme).
@@ -3239,7 +3239,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 
 		d0 := newReadyDiskful(0, "node-1", v1alpha1.DiskStateUpToDate, 1)
 		d1 := newReadyDiskful(1, "node-2", v1alpha1.DiskStateUpToDate, 0)
-		tb := newOperationalTieBreaker(2, "node-3", 0, 1)
+		tb := newOperationalTieBreaker()
 		tb.Status.DatameshRevision = 0 // degraded: no revision applied
 		tb.Status.Peers = nil          // and no confirmed connection
 
@@ -3269,7 +3269,7 @@ var _ = Describe("Formation: tie-breaker readiness", func() {
 			rv = newRV2D1TB(formationStepIdxEstablishConnectivity)
 			d0 = newReadyDiskful(0, "node-1", v1alpha1.DiskStateInconsistent, 1)
 			d1 = newReadyDiskful(1, "node-2", v1alpha1.DiskStateInconsistent, 0)
-			tb = newOperationalTieBreaker(2, "node-3", 0, 1)
+			tb = newOperationalTieBreaker()
 		})
 
 		readiness := func(rvrs ...*v1alpha1.ReplicatedVolumeReplica) (idset.IDSet, string) {

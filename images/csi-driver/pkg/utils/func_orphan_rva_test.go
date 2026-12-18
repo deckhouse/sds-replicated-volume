@@ -49,8 +49,8 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 		traceID = "test-trace-id"
 	})
 
-	rvaExists := func(ctx SpecContext, volume, node string) bool {
-		err := cl.Get(ctx, client.ObjectKey{Name: v1alpha1.FormatReplicatedVolumeAttachmentName(volume, node)}, &v1alpha1.ReplicatedVolumeAttachment{})
+	rvaExists := func(ctx SpecContext, volume string) bool {
+		err := cl.Get(ctx, client.ObjectKey{Name: v1alpha1.FormatReplicatedVolumeAttachmentName(volume, nodeName)}, &v1alpha1.ReplicatedVolumeAttachment{})
 		if kerrors.IsNotFound(err) {
 			return false
 		}
@@ -77,8 +77,8 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeFalse())
-		Expect(rvaExists(ctx, "pvc-other", nodeName)).To(BeTrue())
+		Expect(rvaExists(ctx, volumeName)).To(BeFalse())
+		Expect(rvaExists(ctx, "pvc-other")).To(BeTrue())
 		Expect(CheckNoRVAsExist(ctx, cl, log, traceID, volumeName)).To(Succeed())
 	})
 
@@ -89,7 +89,7 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeTrue())
+		Expect(rvaExists(ctx, volumeName)).To(BeTrue())
 	})
 
 	It("matches a VolumeAttachment through a PersistentVolume whose name differs from the volume ID", func(ctx SpecContext) {
@@ -107,7 +107,7 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeTrue())
+		Expect(rvaExists(ctx, volumeName)).To(BeTrue())
 	})
 
 	It("ignores a VolumeAttachment of another node or another driver", func(ctx SpecContext) {
@@ -125,7 +125,7 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeFalse())
+		Expect(rvaExists(ctx, volumeName)).To(BeFalse())
 	})
 
 	It("keeps an RVA without a VolumeAttachment while its device is in use", func(ctx SpecContext) {
@@ -138,7 +138,7 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeTrue())
+		Expect(rvaExists(ctx, volumeName)).To(BeTrue())
 	})
 
 	It("finishes an RVA that is already being deleted but holds the csi-controller finalizer", func(ctx SpecContext) {
@@ -148,10 +148,10 @@ var _ = Describe("ReleaseOrphanRVAs", func() {
 		Expect(cl.Get(ctx, client.ObjectKey{Name: rvaName}, rva)).To(Succeed())
 		Expect(rva.Finalizers).To(ContainElement(v1alpha1.CSIControllerFinalizer))
 		Expect(cl.Delete(ctx, rva)).To(Succeed())
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeTrue())
+		Expect(rvaExists(ctx, volumeName)).To(BeTrue())
 
 		Expect(ReleaseOrphanRVAs(ctx, cl, log, traceID, driverName, volumeName)).To(Succeed())
 
-		Expect(rvaExists(ctx, volumeName, nodeName)).To(BeFalse())
+		Expect(rvaExists(ctx, volumeName)).To(BeFalse())
 	})
 })

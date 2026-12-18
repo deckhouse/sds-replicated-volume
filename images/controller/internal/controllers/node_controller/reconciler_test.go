@@ -565,7 +565,8 @@ var _ = Describe("Reconciler", func() {
 			).Build()
 		}
 
-		reconcileNode := func(name string) corev1.Node {
+		reconcileNode := func() corev1.Node {
+			const name = "node-1"
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: name},
 			})
@@ -586,7 +587,7 @@ var _ = Describe("Reconciler", func() {
 			})
 			rec = NewReconciler(cl, dataNodeSelector)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
 		})
 
@@ -602,7 +603,7 @@ var _ = Describe("Reconciler", func() {
 			})
 			rec = NewReconciler(cl, dataNodeSelector)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
 		})
 
@@ -618,7 +619,7 @@ var _ = Describe("Reconciler", func() {
 			})
 			rec = NewReconciler(cl, dataNodeSelector)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
 		})
 
@@ -637,7 +638,7 @@ var _ = Describe("Reconciler", func() {
 			)
 			rec = NewReconciler(cl, dataNodeSelector)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
 		})
 
@@ -650,7 +651,7 @@ var _ = Describe("Reconciler", func() {
 			})
 			rec = NewReconciler(cl, dataNodeSelector)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
 		})
 
@@ -660,7 +661,7 @@ var _ = Describe("Reconciler", func() {
 			})
 			rec = NewReconciler(cl, nil)
 
-			node := reconcileNode("node-1")
+			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
 		})
 	})

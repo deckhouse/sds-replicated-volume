@@ -687,25 +687,25 @@ var _ = Describe("reconcileRVAMetadata", func() {
 		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
-	makeRVA := func(name, rvName, node string) *v1alpha1.ReplicatedVolumeAttachment {
+	makeRVA := func(name string) *v1alpha1.ReplicatedVolumeAttachment {
 		return &v1alpha1.ReplicatedVolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: v1alpha1.ReplicatedVolumeAttachmentSpec{
-				ReplicatedVolumeName: rvName,
-				NodeName:             node,
+				ReplicatedVolumeName: "rv-1",
+				NodeName:             "node-1",
 			},
 		}
 	}
 
-	makeDeletingRVA := func(name, rvName, node string) *v1alpha1.ReplicatedVolumeAttachment {
-		rva := makeRVA(name, rvName, node)
+	makeDeletingRVA := func() *v1alpha1.ReplicatedVolumeAttachment {
+		rva := makeRVA("rva-1")
 		rva.Finalizers = []string{v1alpha1.RVControllerFinalizer}
 		rva.DeletionTimestamp = ptr.To(metav1.Now())
 		return rva
 	}
 
 	It("adds finalizer and labels to non-deleting RVA", func(ctx SpecContext) {
-		rva := makeRVA("rva-1", "rv-1", "node-1")
+		rva := makeRVA("rva-1")
 		rv := &v1alpha1.ReplicatedVolume{
 			Spec: v1alpha1.ReplicatedVolumeSpec{ReplicatedStorageClassName: "rsc-1"},
 		}
@@ -724,7 +724,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("adds labels without RSC when ReplicatedStorageClassName is empty", func(ctx SpecContext) {
-		rva := makeRVA("rva-1", "rv-1", "node-1")
+		rva := makeRVA("rva-1")
 		rv := &v1alpha1.ReplicatedVolume{}
 		cl := newClientBuilder(scheme).WithObjects(rva).Build()
 		rec := NewReconciler(cl, scheme)
@@ -741,7 +741,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("removes stale RSC label when ReplicatedStorageClassName becomes empty", func(ctx SpecContext) {
-		rva := makeRVA("rva-1", "rv-1", "node-1")
+		rva := makeRVA("rva-1")
 		rva.Finalizers = []string{v1alpha1.RVControllerFinalizer}
 		rva.Labels = map[string]string{
 			v1alpha1.ReplicatedVolumeLabelKey:       "rv-1",
@@ -762,7 +762,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("skips non-deleting RVA when metadata is already in sync", func(ctx SpecContext) {
-		rva := makeRVA("rva-1", "rv-1", "node-1")
+		rva := makeRVA("rva-1")
 		rva.Finalizers = []string{v1alpha1.RVControllerFinalizer}
 		rva.Labels = map[string]string{
 			v1alpha1.ReplicatedVolumeLabelKey:       "rv-1",
@@ -781,7 +781,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("removes finalizer from deleting RVA when rv is nil", func(ctx SpecContext) {
-		rva := makeDeletingRVA("rva-1", "rv-1", "node-1")
+		rva := makeDeletingRVA()
 		cl := newClientBuilder(scheme).WithObjects(rva).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -796,7 +796,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("keeps finalizer on deleting RVA when node is attached", func(ctx SpecContext) {
-		rva := makeDeletingRVA("rva-1", "rv-1", "node-1")
+		rva := makeDeletingRVA()
 		cl := newClientBuilder(scheme).WithObjects(rva).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -820,8 +820,8 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("removes finalizer from deleting RVA when node is attached but duplicate active RVA exists", func(ctx SpecContext) {
-		rvaDeleting := makeDeletingRVA("rva-1", "rv-1", "node-1")
-		rvaActive := makeRVA("rva-2", "rv-1", "node-1")
+		rvaDeleting := makeDeletingRVA()
+		rvaActive := makeRVA("rva-2")
 		cl := newClientBuilder(scheme).WithObjects(rvaDeleting, rvaActive).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -850,7 +850,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("keeps finalizer on deleting RVA when detach transition in progress", func(ctx SpecContext) {
-		rva := makeDeletingRVA("rva-1", "rv-1", "node-1")
+		rva := makeDeletingRVA()
 		cl := newClientBuilder(scheme).WithObjects(rva).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -877,7 +877,7 @@ var _ = Describe("reconcileRVAMetadata", func() {
 	})
 
 	It("removes finalizer from deleting RVA when node not attached and no detach transition", func(ctx SpecContext) {
-		rva := makeDeletingRVA("rva-1", "rv-1", "node-1")
+		rva := makeDeletingRVA()
 		cl := newClientBuilder(scheme).WithObjects(rva).Build()
 		rec := NewReconciler(cl, scheme)
 

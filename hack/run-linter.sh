@@ -16,166 +16,72 @@
 
 set -euo pipefail
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-# Default values
-BUILD_TAGS="ee fe"
-FIX_ISSUES="false"
-NEW_FROM_MERGE_BASE=""
-
-# Function to print colored output
-print_status() {
-    local color=$1
-    local message=$2
-    echo -e "${color}${message}${NC}"
-}
-
-# Function to show usage
-show_usage() {
-    cat << EOF
-Usage: $0 [OPTIONS]
-
-Run golangci-lint on the project using go tool golangci-lint.
-
-OPTIONS:
-    -h, --help              Show this help message
-    -t, --tags TAGS         Build tags to use, space-separated (default: $BUILD_TAGS)
-    -f, --fix               Auto-fix issues where possible
-    -n, --new-from-base SHA Run linter only on files changed since merge base SHA
-
-EXAMPLES:
-    $0                                    # Run linter with default settings
-    $0 --fix                             # Run linter and auto-fix issues
-    $0 --tags "ee"                       # Run linter only for 'ee' build tag
-    $0 --new-from-base abc123            # Run linter only on changed files
-
-EOF
-}
-
-# Parse command line arguments
-while [[ $# -gt 0 ]]; do
-    case $1 in
+tags="ce ee se seplus csepro"
+args=()
+while (($#)); do
+    case "$1" in
         -h|--help)
-            show_usage
-            exit 0
-            ;;
-        -t|--tags)
-            BUILD_TAGS="$2"
-            shift 2
-            ;;
-        -f|--fix)
-            FIX_ISSUES="true"
-            shift
-            ;;
-        -n|--new-from-base)
-            NEW_FROM_MERGE_BASE="$2"
-            shift 2
-            ;;
-        *)
-            print_status $RED "Unknown option: $1"
-            show_usage
-            exit 1
-            ;;
+            cat <<EOF
+Usage: $0 [OPTIONS]
+Run the same full workspace check as CI on Linux/amd64.
+Requires Go with toolchain selection, jq and access to private Go modules.
+
+    -t, --tags TAGS          Space-separated editions (default: ce ee se seplus csepro)
+    -f, --fix                Apply automatic fixes locally
+    -n, --new-from-base SHA  Only report issues on new lines since the merge base
+    -h, --help               Show this help
+EOF
+            exit 0 ;;
+        -t|--tags) tags="${2:?Missing editions}"; shift 2 ;;
+        -f|--fix) args+=(--fix); shift ;;
+        -n|--new-from-base) args+=("--new-from-merge-base=${2:?Missing revision}"); shift 2 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
-# Run linter on a directory
-run_linter() {
-    local dir="$1"
-    local edition="$2"
-    local extra_args="$3"
+cd "$(dirname "$0")/.."
+root=$PWD
+read -ra editions <<< "$tags"
+if ((${#editions[@]} == 0)) || [[ $(uname -sm) != "Linux x86_64" ]]; then
+    echo "Expected Linux/amd64 and at least one edition" >&2
+    exit 2
+fi
 
-    print_status $YELLOW "Running linter in $dir (edition: $edition)"
+version=v2.16.0
+toolchain=$(awk '$1 == "go" {print "go" $2}' go.work)
+export GOTOOLCHAIN="${toolchain:?Missing Go version in go.work}"
+export GOOS=linux GOARCH=amd64 GOFLAGS='' GOWORK="$root/go.work"
+go version
+modules=$(go work edit -json | jq -er '.Use[].DiskPath')
+printf 'Modules:\n%s\nEditions: %s\n' "$modules" "$tags"
+sha256sum .golangci.yaml
 
-    # Change to the directory and run linter
-    (cd "$dir" && {
-        local linter_cmd="go tool golangci-lint run --color=always --allow-parallel-runners --build-tags $edition"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+GOWORK=off GOBIN="$tmp" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+"$tmp/golangci-lint" version
 
-        if [[ "$FIX_ISSUES" == "true" ]]; then
-            linter_cmd="$linter_cmd --fix"
+# Keep relative use paths intact while isolating Go's writes to go.work.sum.
+GOWORK=$(mktemp "$root/.lint-XXXXXXXX.work")
+trap 'rm -rf -- "$tmp"; rm -f -- "$GOWORK" "$GOWORK.sum"' EXIT
+cp go.work "$GOWORK"
+cp go.work.sum "$GOWORK.sum"
+
+failed=0
+while IFS= read -r dir; do
+    for edition in "${editions[@]}"; do
+        echo "Running linter in $dir (edition: $edition)"
+        if ! (cd "$dir" && "$tmp/golangci-lint" run --config "$root/.golangci.yaml" \
+            --modules-download-mode=readonly --allow-parallel-runners --build-tags "$edition" \
+            --max-issues-per-linter=0 --max-same-issues=0 "${args[@]}") </dev/null; then
+            echo "Linter FAILED in $dir (edition: $edition)" >&2
+            failed=1
         fi
-
-        if [[ -n "$extra_args" ]]; then
-            linter_cmd="$linter_cmd $extra_args"
-        fi
-
-        if eval "$linter_cmd"; then
-            print_status $GREEN "Linter PASSED in $dir (edition: $edition)"
-            return 0
-        else
-            print_status $RED "Linter FAILED in $dir (edition: $edition)"
-            return 1
-        fi
-    })
-}
-
-# Main function
-main() {
-    print_status $GREEN "Starting golangci-lint run using go tool"
-
-    # Convert space-separated tags to array
-    read -ra TAGS_ARRAY <<< "$BUILD_TAGS"
-
-    local failed=false
-    local extra_args=""
-
-    # Prepare extra arguments
-    if [[ -n "$NEW_FROM_MERGE_BASE" ]]; then
-        extra_args="--new-from-merge-base=$NEW_FROM_MERGE_BASE"
-        print_status $YELLOW "Running linter only on files changed since $NEW_FROM_MERGE_BASE"
-    fi
-
-    # Determine which modules to lint.
-    # Prefer iterating workspace modules from go.work to avoid visiting nested go.mod
-    # (e.g. under .cache/) that are not part of the workspace and will fail with:
-    # "directory prefix . does not contain modules listed in go.work".
-    local go_mod_files=""
-    if [[ -f "go.work" ]] && command -v jq >/dev/null 2>&1; then
-        go_mod_files="$(go work edit -json 2>/dev/null | jq -r '.Use[].DiskPath + "/go.mod"' 2>/dev/null || true)"
-    fi
-    if [[ -z "$go_mod_files" ]]; then
-        # Fallback: all modules in the repo (best-effort, exclude local cache).
-        go_mod_files="$(find . -name "go.mod" -type f -not -path "./.cache/*")"
-    fi
-    if [[ -z "$go_mod_files" ]]; then
-        print_status $RED "No go.mod files found"
-        exit 1
-    fi
-
-    # Run linter for each go.mod file and each build tag
-    for go_mod_file in $go_mod_files; do
-        local dir=$(dirname "$go_mod_file")
-
-        for edition in "${TAGS_ARRAY[@]}"; do
-            if ! run_linter "$dir" "$edition" "$extra_args"; then
-                failed=true
-            fi
-        done
     done
+done <<< "$modules"
 
-    # Check for uncommitted changes if --fix was used
-    if [[ "$FIX_ISSUES" == "true" ]]; then
-        if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null || true)" ]]; then
-            print_status $YELLOW "Linter made changes to files. Review the changes:"
-            git diff --name-only
-            print_status $YELLOW "To apply all changes: git add . && git commit -m 'Fix linter issues'"
-        else
-            print_status $GREEN "No changes made by linter"
-        fi
-    fi
-
-    if [[ "$failed" == "true" ]]; then
-        print_status $RED "Linter failed on one or more directories"
-        exit 1
-    else
-        print_status $GREEN "All linter checks passed!"
-        exit 0
-    fi
-}
-
-# Run main function
-main "$@"
+if ! diff -u go.work.sum "$GOWORK.sum"; then
+    echo "go.work.sum needs updating" >&2
+    failed=1
+fi
+exit "$failed"

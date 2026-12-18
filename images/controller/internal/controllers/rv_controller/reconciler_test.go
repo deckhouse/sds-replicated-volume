@@ -4198,25 +4198,25 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
-	makeRVR := func(name, rvName string) *v1alpha1.ReplicatedVolumeReplica {
+	makeRVR := func() *v1alpha1.ReplicatedVolumeReplica {
 		return &v1alpha1.ReplicatedVolumeReplica{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			ObjectMeta: metav1.ObjectMeta{Name: "rv-1-0"},
 			Spec: v1alpha1.ReplicatedVolumeReplicaSpec{
-				ReplicatedVolumeName: rvName,
+				ReplicatedVolumeName: "rv-1",
 				Type:                 v1alpha1.ReplicaTypeDiskful,
 			},
 		}
 	}
 
-	makeDeletingRVR := func(name, rvName string) *v1alpha1.ReplicatedVolumeReplica {
-		rvr := makeRVR(name, rvName)
+	makeDeletingRVR := func() *v1alpha1.ReplicatedVolumeReplica {
+		rvr := makeRVR()
 		rvr.Finalizers = []string{v1alpha1.RVControllerFinalizer}
 		rvr.DeletionTimestamp = ptr.To(metav1.Now())
 		return rvr
 	}
 
 	It("adds finalizer to non-deleting RVR", func(ctx SpecContext) {
-		rvr := makeRVR("rv-1-0", "rv-1")
+		rvr := makeRVR()
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -4230,7 +4230,7 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 	})
 
 	It("skips non-deleting RVR that already has finalizer", func(ctx SpecContext) {
-		rvr := makeRVR("rv-1-0", "rv-1")
+		rvr := makeRVR()
 		rvr.Finalizers = []string{v1alpha1.RVControllerFinalizer}
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
@@ -4242,7 +4242,7 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 	})
 
 	It("removes finalizer from deleting RVR when rv is nil", func(ctx SpecContext) {
-		rvr := makeDeletingRVR("rv-1-0", "rv-1")
+		rvr := makeDeletingRVR()
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -4257,7 +4257,7 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 	})
 
 	It("keeps finalizer on deleting RVR that is a datamesh member", func(ctx SpecContext) {
-		rvr := makeDeletingRVR("rv-1-0", "rv-1")
+		rvr := makeDeletingRVR()
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -4281,7 +4281,7 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 	})
 
 	It("keeps finalizer on deleting RVR when RemoveReplica transition in progress", func(ctx SpecContext) {
-		rvr := makeDeletingRVR("rv-1-0", "rv-1")
+		rvr := makeDeletingRVR()
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
 
@@ -4303,7 +4303,7 @@ var _ = Describe("reconcileRVRFinalizers", func() {
 	})
 
 	It("removes finalizer from deleting RVR that is not a member and has no transition", func(ctx SpecContext) {
-		rvr := makeDeletingRVR("rv-1-0", "rv-1")
+		rvr := makeDeletingRVR()
 		cl := newClientBuilder(scheme).WithObjects(rvr).Build()
 		rec := NewReconciler(cl, scheme)
 
