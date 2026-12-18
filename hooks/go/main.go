@@ -21,6 +21,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth/oidc"
 
 	_ "github.com/deckhouse/sds-replicated-volume/hooks/go/030-remove-finalizers-on-module-delete"
+	_ "github.com/deckhouse/sds-replicated-volume/hooks/go/035-remove-node-labels-on-module-delete"
 	_ "github.com/deckhouse/sds-replicated-volume/hooks/go/050-label-expiring-certs"
 	_ "github.com/deckhouse/sds-replicated-volume/hooks/go/060-delete-obsolete-cert-secrets"
 	_ "github.com/deckhouse/sds-replicated-volume/hooks/go/070-generate-certs"
