@@ -297,4 +297,4 @@ require (
 tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
 // Fetch the declared upstream module from Flant GitLab.
-replace github.com/deckhouse/sdn/api => github.com/deckhouse/sdn/api v0.0.0-20261106141552-f345c3e93918
+replace github.com/deckhouse/sdn/api => github.com/deckhouse/sdn/api v0.0.0-20261215080353-14cfb5bce28e
