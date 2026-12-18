@@ -34,7 +34,7 @@ tool (
 
 require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
-	github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20261215060627-9f253285b9b3 // indirect
+	github.com/deckhouse/deckhouse/pkg/crd-enricher v0.0.3-0.20261217061314-44760ac9455d // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
