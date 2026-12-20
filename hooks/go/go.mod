@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/deckhouse/sds-common-lib v0.32.0
-	github.com/cloudflare/cfssl v1.6.5
+	github.com/cloudflare/cfssl v1.7.2
 	github.com/deckhouse/module-sdk v0.13.1
 	github.com/kubernetes-csi/external-snapshotter/client/v8 v8.2.0
 	k8s.io/api v0.37.4
