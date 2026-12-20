@@ -7,7 +7,7 @@ require (
 	github.com/deckhouse/sds-node-configurator/api v0.0.0-20261103064126-5dae51e4461b
 	github.com/deckhouse/sds-replicated-volume/api v0.0.0-20250907192450-6e1330e9e380
 	github.com/deckhouse/sds-replicated-volume/lib/go/common v0.0.0-00010101000000-000000000000
-	github.com/deckhouse/sdn/api v0.0.0-20261106141552-f345c3e93918
+	github.com/deckhouse/sdn/api v0.10.0
 	github.com/onsi/ginkgo/v2 v2.38.0
 	github.com/onsi/gomega v1.46.0
 	github.com/slok/kubewebhook/v2 v2.7.0

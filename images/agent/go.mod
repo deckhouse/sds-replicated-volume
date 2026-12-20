@@ -10,7 +10,7 @@ require (
 	github.com/deckhouse/sds-replicated-volume/api v0.0.0-20260817200905-b05ceebc8008
 	github.com/deckhouse/sds-replicated-volume/lib/go/common v0.0.0-20260818081835-2e871a30aeb7
 	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
-	github.com/deckhouse/sdn/api v0.0.0-20261106141552-f345c3e93918
+	github.com/deckhouse/sdn/api v0.10.0
 	github.com/go-logr/logr v1.4.4
 	github.com/onsi/ginkgo/v2 v2.38.0
 	github.com/onsi/gomega v1.46.0
