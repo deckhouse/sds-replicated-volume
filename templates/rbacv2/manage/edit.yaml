@@ -14,7 +14,11 @@ rules:
 - apiGroups:
   - deckhouse.io
   resources:
+  {{- if (.Values.global).moduleV2Enabled }}
+  - modules
+  {{- else }}
   - moduleconfigs
+  {{- end }}
   resourceNames:
   - sds-replicated-volume
   verbs:

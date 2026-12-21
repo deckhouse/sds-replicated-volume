@@ -1,3 +1,4 @@
+{{- $moduleV2 := .Values.global.moduleV2Enabled | default false }}
 {{- if .Values.sdsReplicatedVolume.internal.newControlPlane }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -10,10 +11,15 @@ spec:
   matchConstraints:
     resourceRules:
       - apiGroups: ["deckhouse.io"]
-        apiVersions: ["*"]
-        resources: ["moduleconfigs"]
+        apiVersions: [{{ ternary "v1beta1" "*" $moduleV2 | quote }}]
+        resources: [{{ ternary "modules" "moduleconfigs" $moduleV2 | quote }}]
         resourceNames: ["{{ .Chart.Name }}"]
         operations: ["CREATE", "UPDATE"]
+  {{- if $moduleV2 }}
+  matchConditions:
+    - name: exclude-deckhouse
+      expression: 'request.userInfo.username != "system:serviceaccount:d8-system:deckhouse"'
+  {{- end }}
   validations:
     {{- /* Every field is guarded by the full has() chain: a bare has(spec.settings.newControlPlane)
            errors out with "no such key" when spec carries no settings at all, and with
@@ -58,10 +64,15 @@ spec:
   matchConstraints:
     resourceRules:
       - apiGroups: ["deckhouse.io"]
-        apiVersions: ["*"]
-        resources: ["moduleconfigs"]
+        apiVersions: [{{ ternary "v1beta1" "*" $moduleV2 | quote }}]
+        resources: [{{ ternary "modules" "moduleconfigs" $moduleV2 | quote }}]
         resourceNames: ["{{ .Chart.Name }}"]
         operations: ["CREATE", "UPDATE"]
+  {{- if $moduleV2 }}
+  matchConditions:
+    - name: exclude-deckhouse
+      expression: 'request.userInfo.username != "system:serviceaccount:d8-system:deckhouse"'
+  {{- end }}
   validations:
     {{- /* Only the transition to true is denied: a ModuleConfig which already has it enabled stays
            editable, so the policy cannot wedge a cluster that was switched before it appeared. */}}

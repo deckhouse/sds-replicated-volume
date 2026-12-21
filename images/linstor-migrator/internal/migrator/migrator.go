@@ -28,13 +28,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	kubecl "sigs.k8s.io/controller-runtime/pkg/client"
 
-	d8commonapi "github.com/deckhouse/sds-common-lib/api/v1alpha1"
 	srvv1alpha1 "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/linstor-migrator/internal/config"
 	"github.com/deckhouse/sds-replicated-volume/images/linstor-migrator/internal/kubeutils"
+	"github.com/deckhouse/sds-replicated-volume/images/linstor-migrator/internal/modulev2"
 )
 
 const (
@@ -59,6 +60,7 @@ type MigratorOptions struct {
 	Stage2WorkerCount   int
 	Stage4MaxIterations int
 	Stage4PollInterval  time.Duration
+	DiscoveryClient     discovery.DiscoveryInterface
 }
 
 // Migrator performs the migration from LINSTOR CRs to the new control-plane CRs.
@@ -71,6 +73,7 @@ type Migrator struct {
 	stage2WorkerCount   int
 	stage4MaxIterations int
 	stage4PollInterval  time.Duration
+	discoveryClient     discovery.DiscoveryInterface
 }
 
 // New creates a new Migrator instance.
@@ -99,6 +102,7 @@ func New(client kubecl.Client, dynamicClient dynamic.Interface, log *slog.Logger
 		stage2WorkerCount:   opts.Stage2WorkerCount,
 		stage4MaxIterations: opts.Stage4MaxIterations,
 		stage4PollInterval:  opts.Stage4PollInterval,
+		discoveryClient:     opts.DiscoveryClient,
 	}
 }
 
@@ -314,21 +318,39 @@ func (m *Migrator) crdExistsWithRetry(ctx context.Context, name, label string) (
 	return !notFound, nil
 }
 
-// checkNewControlPlaneEnabled verifies that newControlPlane is set to true in ModuleConfig.
+// checkNewControlPlaneEnabled verifies that newControlPlane is set to true in
+// the active module settings resource.
 func (m *Migrator) checkNewControlPlaneEnabled(ctx context.Context) error {
-	mc := &d8commonapi.ModuleConfig{}
+	kind := "ModuleConfig"
+	moduleV2 := false
+	var enabled bool
 	if err := m.retryTransient(ctx, "check newControlPlane enabled", func() error {
-		return m.client.Get(ctx, kubecl.ObjectKey{Name: config.ModuleName}, mc)
-	}); err != nil {
-		return fmt.Errorf("failed to get ModuleConfig %q: %w", config.ModuleName, err)
-	}
-
-	if value, exists := mc.Spec.Settings["newControlPlane"]; exists && value == true {
-		m.log.Debug("new control-plane is enabled in ModuleConfig")
+		if m.discoveryClient != nil {
+			var err error
+			moduleV2, err = modulev2.Served(m.discoveryClient)
+			if err != nil {
+				return err
+			}
+			if moduleV2 {
+				kind = "Module"
+			} else {
+				kind = "ModuleConfig"
+			}
+		}
+		var err error
+		enabled, err = modulev2.ReadNewControlPlane(ctx, m.client, moduleV2, config.ModuleName)
+		if err != nil {
+			return err
+		}
 		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to get %s %q: %w", kind, config.ModuleName, err)
 	}
-
-	return fmt.Errorf("ModuleConfig %q has newControlPlane=false; enable the new control-plane by setting spec.settings.newControlPlane to true before running migration", config.ModuleName)
+	if !enabled {
+		return fmt.Errorf("%s %q has newControlPlane=false; enable the new control-plane by setting spec.settings.newControlPlane to true before running migration", kind, config.ModuleName)
+	}
+	m.log.Debug("new control-plane is enabled in runtime module settings")
+	return nil
 }
 
 // csiControllerFinalizers returns the CSI controller finalizer set on ReplicatedVolume

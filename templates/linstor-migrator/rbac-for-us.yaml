@@ -103,6 +103,13 @@ rules:
     verbs: ["get"]
     resourceNames:
       - sds-replicated-volume
+  {{- if .Values.global.moduleV2Enabled }}
+  - apiGroups: ["deckhouse.io"]
+    resources: ["modules"]
+    verbs: ["get"]
+    resourceNames:
+      - sds-replicated-volume
+  {{- end }}
   - apiGroups: [""]
     resources: ["persistentvolumes"]
     verbs: ["get", "list", "patch"]

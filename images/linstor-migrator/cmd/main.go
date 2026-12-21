@@ -28,6 +28,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	kubecl "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager/signals"
@@ -101,7 +102,11 @@ func run() int {
 		log.Error("failed to create Kubernetes config", "err", err)
 		return 1
 	}
-
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(kConfig)
+	if err != nil {
+		log.Error("failed to create Kubernetes discovery client", "err", err)
+		return 1
+	}
 	kClient, err := kubecl.New(kConfig, kubecl.Options{
 		Scheme: scheme,
 	})
@@ -121,6 +126,7 @@ func run() int {
 		Stage2WorkerCount:   opt.Stage2WorkerCount,
 		Stage4MaxIterations: opt.Stage4MaxIterations,
 		Stage4PollInterval:  opt.Stage4PollInterval,
+		DiscoveryClient:     discoveryClient,
 	})
 	if err := m.Run(ctx); err != nil {
 		log.Error("linstor-migrator exited with error", "err", err)
