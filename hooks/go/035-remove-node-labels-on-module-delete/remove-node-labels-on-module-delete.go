@@ -24,6 +24,7 @@ import (
 	"github.com/deckhouse/module-sdk/pkg"
 	"github.com/deckhouse/module-sdk/pkg/registry"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/deckhouse/sds-common-lib/kubeclient"
 	"github.com/deckhouse/sds-common-lib/modulehooks"
@@ -37,12 +38,45 @@ var nodeLabels = modulehooks.NodeLabels{
 	"storage.deckhouse.io/sds-replicated-volume-node": "",
 }
 
-func handlerRemoveNodeLabelsOnModuleDelete(ctx context.Context, _ *pkg.HookInput) error {
+// agentNodeLabel is the label of this module that schedules the
+// sds-node-configurator agent on a Node.
+const agentNodeLabel = "storage.deckhouse.io/sds-replicated-volume-node"
+
+func handlerRemoveNodeLabelsOnModuleDelete(ctx context.Context, input *pkg.HookInput) error {
 	cl, err := kubeclient.New(clientgoscheme.AddToScheme)
 	if err != nil {
 		return fmt.Errorf("initialize Kubernetes client: %w", err)
 	}
-	return modulehooks.RemoveNodeLabels(ctx, cl, ownsNodeLabel)
+	return removeNodeLabels(ctx, cl, input.Logger)
+}
+
+// removeNodeLabels removes the node labels of the module, keeping agentNodeLabel
+// on the Nodes that still host an LVMVolumeGroup.
+func removeNodeLabels(ctx context.Context, cl client.Client, logger pkg.Logger) error {
+	withLVG, err := nodesWithLVMVolumeGroups(ctx, cl)
+	if err != nil {
+		return err
+	}
+	return modulehooks.RemoveNodeLabels(ctx, cl, keepAgentLabelWhereLVMVolumeGroupsRemain(withLVG, logger))
+}
+
+// keepAgentLabelWhereLVMVolumeGroupsRemain is ownsNodeLabel that leaves
+// agentNodeLabel on a Node that still hosts an LVMVolumeGroup: the label may be
+// what keeps the sds-node-configurator agent there, and only the agent removes
+// an LVMVolumeGroup and its LVMLogicalVolumes. It is taken off by hand after the
+// cleanup. The other labels of the module go as before.
+func keepAgentLabelWhereLVMVolumeGroupsRemain(withLVG map[string]bool, logger pkg.Logger) func(nodeName, key, value string) bool {
+	return func(nodeName, key, value string) bool {
+		if !ownsNodeLabel(nodeName, key, value) {
+			return false
+		}
+		if key == agentNodeLabel && withLVG[nodeName] {
+			logger.Info(fmt.Sprintf("keeping the %s label on node %s: it still hosts an LVMVolumeGroup, which only the sds-node-configurator agent can remove; "+
+				"after the cleanup run: d8 k label node %s %s-", key, nodeName, nodeName, key))
+			return false
+		}
+		return true
+	}
 }
 
 func ownsNodeLabel(nodeName, key, value string) bool {

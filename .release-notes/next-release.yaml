@@ -22,3 +22,4 @@ highlights: []
 
 fixes:
   - "The agent, LINSTOR controller, LINSTOR node and migrator SecurityPolicyException is rendered only when the `deckhouse.io/v1alpha1` SecurityPolicyException API exists. On Deckhouse 1.72 and 1.73 with admission-policy-engine enabled, the module rendered it although that release has no such CRD, and the module release failed with `no matches for kind \"SecurityPolicyException\"`."
+  - "When the module is disabled, it removes its node labels and CSI topology labels, except the `storage.deckhouse.io/sds-replicated-volume-node` label on nodes that still host an `LVMVolumeGroup`: the label may be what keeps the `sds-node-configurator` agent there, and only the agent removes an `LVMVolumeGroup` and its `LVMLogicalVolume`s. Remove the label with `d8 k label node <node-name> storage.deckhouse.io/sds-replicated-volume-node-` after the cleanup."

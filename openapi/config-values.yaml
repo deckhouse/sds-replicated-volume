@@ -58,7 +58,7 @@ properties:
 
           > **Caution.** Changing the selector does not move data. While the module is enabled, nodes that still host replicas may retain the node label and continue running module components even if they no longer match the selector.
 
-          Disabling the module removes its node label and CSI topology labels without moving data. The `sds-node-configurator` agent remains scheduled on the node only if the `sds-local-volume` or `sds-elastic` node label still selects it.
+          Disabling the module removes its node label and CSI topology labels without moving data. On a node that still hosts an `LVMVolumeGroup`, the module keeps its `storage.deckhouse.io/sds-replicated-volume-node` label: only the `sds-node-configurator` agent removes an `LVMVolumeGroup` and its `LVMLogicalVolume`s, and the label may be what keeps the agent on the node. Remove it with `d8 k label node <node-name> storage.deckhouse.io/sds-replicated-volume-node-` once they are cleaned up. On other nodes, the `sds-node-configurator` agent remains scheduled only if the `sds-local-volume` or `sds-elastic` node label still selects it.
 
           To remove the module from such a node, follow the FAQ section [Example of removing resources from a node without removing the node itself](./faq.html#example-of-removing-resources-from-a-node-without-removing-the-node-itself), then remove the labels from the node manually.
   storageClassLabelIgnoredPrefixes:

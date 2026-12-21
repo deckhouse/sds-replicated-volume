@@ -22,3 +22,4 @@ highlights: []
 
 fixes:
   - "SecurityPolicyException агента, контроллера и узлов LINSTOR и мигратора создаётся, только если в кластере есть API `deckhouse.io/v1alpha1` SecurityPolicyException. На Deckhouse 1.72 и 1.73 с включённым admission-policy-engine модуль создавал его, хотя такой CRD в этих версиях нет, и выкат модуля падал с ошибкой `no matches for kind \"SecurityPolicyException\"`."
+  - "При отключении модуль снимает свои метки узлов и метки топологии CSI, кроме метки `storage.deckhouse.io/sds-replicated-volume-node` на узлах, где ещё есть `LVMVolumeGroup`: именно эта метка может удерживать там агент `sds-node-configurator`, а только агент удаляет `LVMVolumeGroup` и его `LVMLogicalVolume`. После очистки снимите метку командой `d8 k label node <имя-узла> storage.deckhouse.io/sds-replicated-volume-node-`."
