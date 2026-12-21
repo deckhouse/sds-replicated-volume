@@ -6,7 +6,7 @@ require (
 	github.com/deckhouse/sds-common-lib v0.32.0
 	github.com/deckhouse/sds-node-configurator/api v0.0.0-20261103064126-5dae51e4461b
 	github.com/deckhouse/sds-replicated-volume/api v0.0.0-20250907192450-6e1330e9e380
-	github.com/container-storage-interface/spec v1.13.0
+	github.com/container-storage-interface/spec v1.14.0
 	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
 	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
 	github.com/golang/protobuf v1.5.4
