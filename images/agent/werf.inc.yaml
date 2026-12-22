@@ -131,3 +131,9 @@ import:
 imageSpec:
   config:
     entrypoint: ["/{{ $.ImageName }}"]
+
+---
+{{- $_ := set . "FuzzEngine" "go" }}
+{{- $_ := set . "FuzzSrcAdd" "/src/images/agent" }}
+{{- $_ := set . "FuzzGoFlags" "-tags=ee" }}
+{{- include "fuzz image" . }}

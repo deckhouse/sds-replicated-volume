@@ -9,3 +9,7 @@
 {{- $_ := unset $baseImages "REGISTRY_PATH" }}
 
 {{- $_ := set . "Images" $baseImages }}
+---
+image: fuzz-golang-toolchain
+from: {{ index $.Images "builder/golang" }}
+final: false

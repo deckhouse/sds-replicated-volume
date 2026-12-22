@@ -3,6 +3,8 @@
 .envrc
 .git
 .github
+.gitlab
+Taskfile.fuzz.yml
 .gitlab-ci.yml
 .gitignore
 .gitleaks.toml

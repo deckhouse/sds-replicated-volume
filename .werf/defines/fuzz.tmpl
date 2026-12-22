@@ -1,0 +1,76 @@
+# Reusable Go fuzz image template for Dynamic_Analysis_V1_3.
+# Put document separator "---" in werf.inc.yaml before include.
+# Required context: FuzzEngine ("go"). Optional: FuzzGoFlags, FuzzSrcAdd, FuzzSrcImage, FuzzImageName.
+{{- define "fuzz image" }}
+{{- if not .FuzzEngine }}
+  {{- fail "fuzz image: FuzzEngine is required (set .FuzzEngine before include)" }}
+{{- end }}
+{{- $engine := .FuzzEngine }}
+{{- if ne $engine "go" }}
+  {{- fail (printf "fuzz image: unsupported FuzzEngine %q (expected \"go\")" $engine) }}
+{{- end }}
+{{- $prefix := .ModuleNamePrefix | default "" }}
+{{- $fuzzBase := (.FuzzImageName | default .ImageName) | trimSuffix "-fuzz" }}
+{{- $fuzzImage := printf "%s%s-fuzz" $prefix $fuzzBase }}
+{{- $fuzzSrcImage := .FuzzSrcImage | default (printf "%s%s-src-artifact" $prefix $fuzzBase) }}
+{{- $fuzzWorkdir := .FuzzSrcAdd | default "/src" }}
+{{- $taskfileSrc := printf "%s/Taskfile.fuzz.yml" (.ModuleDir | default "/" | trimSuffix "/") }}
+image: {{ $fuzzImage }}
+from: registry.flant.com/deckhouse/ssdlc/ci-images/fuzz-go:v28
+final: false
+import:
+  # Match the repository Go toolchain version from builder/golang (fuzz-go sets GOTOOLCHAIN=local).
+  - from: fuzz-golang-toolchain
+    add: /usr/local/go
+    to: /opt/repo-go
+    before: install
+  - from: {{ $fuzzSrcImage }}
+    add: /src
+    to: /src
+    before: install
+git:
+  - add: {{ $taskfileSrc }}
+    to: {{ $fuzzWorkdir }}/Taskfile.yml
+    stageDependencies:
+      install: []
+      beforeSetup: []
+      setup:
+        - "**/*"
+mount:
+  - from: tmp_dir
+    to: /root/.cache/go-build
+  - from: tmp_dir
+    to: /run/go-private-auth
+secrets:
+  - id: GOPROXY
+    value: {{ .GOPROXY | quote }}
+  {{- include "secret for private go modules" . | nindent 2 }}
+shell:
+  install:
+    - rm -rf /usr/local/go
+    - mv /opt/repo-go /usr/local/go
+    - go version
+    {{- include "auth for private go modules" . | nindent 4 }}
+    - mkdir -p /fuzz/gomod
+    - cd {{ $fuzzWorkdir | quote }}
+    - GOPROXY="$(cat /run/secrets/GOPROXY)" GOMODCACHE=/fuzz/gomod GOAUTH=netrc go mod download
+    - rm -f /run/go-private-auth/netrc
+  setup:
+    - cd {{ $fuzzWorkdir | quote }}
+    - rm -rf test/e2e tests/e2e tests/ginkgo
+    - printf '%s\n' {{ $fuzzWorkdir | quote }} > /etc/fuzz-workdir
+    - chmod -R a+rwX /src /fuzz/gomod
+imageSpec:
+  config:
+    workingDir: {{ $fuzzWorkdir | quote }}
+    labels:
+      io.deckhouse.fuzz.engine: {{ $engine | quote }}
+    env:
+      FUZZ_ENGINE: {{ $engine | quote }}
+      FUZZ_WORKDIR: {{ $fuzzWorkdir | quote }}
+      GOMODCACHE: /fuzz/gomod
+      CGO_ENABLED: "0"
+      {{- if .FuzzGoFlags }}
+      GOFLAGS: {{ .FuzzGoFlags | quote }}
+      {{- end }}
+{{- end }}
