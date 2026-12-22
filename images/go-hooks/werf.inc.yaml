@@ -12,6 +12,7 @@ git:
         - '**/go.sum'
       beforeSetup:
         - '**/*.go'
+      setup: []
   - add: /api
     to: /usr/src/app/api
     stageDependencies:
@@ -20,6 +21,7 @@ git:
         - '**/go.sum'
       beforeSetup:
         - '**/*.go'
+      setup: []
 
 mount:
 - fromPath: ~/go-pkg-cache

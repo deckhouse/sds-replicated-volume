@@ -13,6 +13,8 @@ git:
     stageDependencies:
       install:
         - '**/*'
+      beforeSetup: []
+      setup: []
     excludePaths:
       - images/{{ $.ImageName }}/werf.yaml
 
@@ -25,7 +27,7 @@ from: {{ index $.Images "builder/golang" }}
 final: false
 
 import:
-  - image: {{ $.ImageName }}-src-artifact
+  - from: {{ $.ImageName }}-src-artifact
     add: /src
     to: /src
     before: install
@@ -60,8 +62,10 @@ git:
   - add: /tools/dev_images/additional_tools/alt/binary_replace.sh
     to: /binary_replace.sh
     stageDependencies:
+      install: []
       beforeSetup:
         - '**/*'
+      setup: []
 shell:
   beforeInstall:
     # base-images v3.0.x bakes a corrupt RPM database into builder/golang-alt:
@@ -111,21 +115,21 @@ image: {{ $.ImageName }}-distroless
 from: scratch
 final: false
 import:
-  - image: {{ $.ImageName }}-distroless-artifact
+  - from: {{ $.ImageName }}-distroless-artifact
     add: /relocate
     to: /
     before: setup
 ---
 image: {{ $.ImageName }}
-fromImage: {{ $.ImageName }}-distroless
+from: {{ $.ImageName }}-distroless
 # An import is keyed on file content, not on mode: without this the pre-fix stage stays cached.
 fromCacheVersion: "1"
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup
-  - image: {{ $.ImageName }}-binaries-artifact
+  - from: {{ $.ImageName }}-binaries-artifact
     add: /relocate
     to: /
     before: setup

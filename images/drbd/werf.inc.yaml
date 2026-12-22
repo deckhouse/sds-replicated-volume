@@ -6,8 +6,10 @@ git:
   - add: /images/{{ $.ImageName }}/scripts
     to: /scripts
     stageDependencies:
+      install: []
       beforeSetup:
         - "**/*"
+      setup: []
 
 secrets:
 {{ include "secret for private go modules" . }}
@@ -51,7 +53,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-artifact
+  - from: {{ $.ImageName }}-artifact
     add: /
     to: /
     includePaths:

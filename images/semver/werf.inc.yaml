@@ -6,6 +6,11 @@ final: false
 git:
   - add: /images/{{ $.ImageName }}/scripts
     to: /
+    stageDependencies:
+      install: []
+      beforeSetup: []
+      setup:
+        - "**/*"
 
 shell:
   setup:
@@ -18,7 +23,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-artifact
+  - from: {{ $.ImageName }}-artifact
     add: /
     to: /
     includePaths:

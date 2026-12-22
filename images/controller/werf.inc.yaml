@@ -14,6 +14,8 @@ git:
     stageDependencies:
       install:
         - '**/*'
+      beforeSetup: []
+      setup: []
     excludePaths:
       - images/{{ $.ImageName }}/werf.yaml
       - images/webhooks/werf.inc.yaml
@@ -28,7 +30,7 @@ from: {{ index $.Images "builder/golang" }}
 final: false
 
 import:
-  - image: {{ $.ImageName }}-src-artifact
+  - from: {{ $.ImageName }}-src-artifact
     add: /src
     to: /src
     before: install
@@ -61,7 +63,7 @@ from: {{ index $.Images "base/distroless" }}
 fromCacheVersion: "1"
 
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup

@@ -8,6 +8,8 @@ git:
     to: /usr/local/go/{{ $.ImageName }}
     tag: v{{ include "get_oss_version_by_id" (list "LINSTOR_SCHEDULER_EXTENDER" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
@@ -16,6 +18,7 @@ git:
     to: /usr/local/go/stork
     tag: v{{ include "get_oss_version_by_id" (list "LINSTOR_SCHEDULER_STORK" $.Root) }}
     stageDependencies:
+      install: []
       beforeSetup:
         - "**/*"
       setup:
@@ -24,6 +27,7 @@ git:
   - add: /images/{{ $.ImageName }}/patches
     to: /patches
     stageDependencies:
+      install: []
       beforeSetup:
         - "**/*"
       setup:
@@ -63,7 +67,7 @@ shell:
 image: {{ $.ImageName }}
 from: scratch
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup
@@ -71,5 +75,4 @@ import:
 imageSpec:
   config:
     entrypoint: ["/{{ $.ImageName }}"]
----
-{{- include "vex mitigation" (list $ $.ImageName) }}
+vex: images/{{ $.ImageName }}/known_vulnerabilities.vex

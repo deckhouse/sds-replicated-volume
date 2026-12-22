@@ -8,6 +8,8 @@ git:
     to: /usr/local/go/{{ $.ImageName }}
     tag: {{ include "get_oss_version_by_id" (list "SPAAS" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 mount:
@@ -30,17 +32,17 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "builder/golang-alt" }}
 
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup
 
-  - image: drbd-artifact
+  - from: drbd-artifact
     add: /drbd/drbd-{{ include "get_oss_version_by_id" (list "DRBD" $.Root) }}.tar.gz
     to: /var/cache/spaas/tarballs/drbd-{{ include "get_oss_version_by_id" (list "DRBD" $.Root) }}.tar.gz
     before: setup
 
-  - image: drbd-legacy-artifact
+  - from: drbd-legacy-artifact
     add: /drbd/drbd-{{ include "get_oss_version_by_id" (list "DRBD_LEGACY" $.Root) }}.tar.gz
     to: /var/cache/spaas/tarballs/drbd-{{ include "get_oss_version_by_id" (list "DRBD_LEGACY" $.Root) }}.tar.gz
     before: setup

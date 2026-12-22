@@ -18,19 +18,21 @@ git:
   stageDependencies:
     install:
     - '**/*'
+    beforeSetup: []
+    setup: []
 shell:
   beforeInstall:
     - pm install yq
   install:
     - |
-      yq -n '.version = "{{ env "MODULES_MODULE_TAG" }}"' -o=json > version.json
+      yq -n '.version = "{{ env "SSDLC_MODULE_TAG" "" }}"' -o=json > version.json
     - |
       # changelog.yaml is what DKP reads out of the release image into
       # ModuleRelease.spec.changelog, and Console renders from there. Since the move to the
       # sectioned format the source is the locale pair under .release-notes/, and both
       # locales are shipped under `en` and `ru`; versions released before that move keep
       # their flat CHANGELOG file.
-      TAG="{{ env "MODULES_MODULE_TAG" "local" }}"
+      TAG="{{ env "SSDLC_MODULE_TAG" "local" }}"
       EN=".release-notes/${TAG}.yaml"
       RU=".release-notes/${TAG}.ru.yaml"
       LEGACY="CHANGELOG/${TAG}.yml"
@@ -68,6 +70,11 @@ shell:
 ---
 image: release-channel-version
 from: scratch
+imageSpec:
+  config:
+    labels:
+      io.deckhouse.package.type: Module
+      io.deckhouse.package.version: {{ env "SSDLC_MODULE_TAG" "local" | quote }}
 git:
   - add: /
     to: /
@@ -78,7 +85,7 @@ git:
     excludePaths:
       - docs/internal
 import:
-  - image: release-channel-version-artifact
+  - from: release-channel-version-artifact
     add: /
     to: /
     after: install
@@ -86,11 +93,11 @@ import:
       - version.json
       - changelog.yaml
       - module.yaml
-  - image: docs-generator
+  - from: docs-generator
     add: /docs/RELEASE_NOTES.md
     to: /docs/RELEASE_NOTES.md
     after: install
-  - image: docs-generator
+  - from: docs-generator
     add: /docs/RELEASE_NOTES.ru.md
     to: /docs/RELEASE_NOTES.ru.md
     after: install

@@ -9,6 +9,8 @@ git:
     excludePaths:
     - werf.inc.yaml
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - scripts
         - tools
@@ -25,7 +27,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-artifact
+  - from: {{ $.ImageName }}-artifact
     add: /
     to: /
     includePaths:

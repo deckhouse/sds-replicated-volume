@@ -6,8 +6,10 @@ git:
   - add: /images/drbd/scripts
     to: /scripts
     stageDependencies:
+      install: []
       beforeSetup:
         - "**/*"
+      setup: []
 shell:
   beforeInstall:
     - export DEBIAN_FRONTEND=noninteractive
@@ -44,7 +46,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-artifact
+  - from: {{ $.ImageName }}-artifact
     add: /
     to: /
     includePaths:

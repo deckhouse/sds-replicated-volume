@@ -1,0 +1,5 @@
+[SSDLC]
+/CODEOWNERS @bush-access/team-d8-ssdlc
+/.gitlab-ci.yml @bush-access/team-d8-ssdlc
+/.gitlab/ @bush-access/team-d8-ssdlc
+/.gitlab-ci/ @bush-access/team-d8-ssdlc

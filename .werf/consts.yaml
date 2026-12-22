@@ -1,5 +1,8 @@
 # Edition module settings, default ce
-{{- $_ := set . "MODULE_EDITION" (env "MODULE_EDITION" "ce") }}
+{{- $edition := env "MODULE_EDITION" "ce" }}
+{{- if eq $edition "fe" }}{{- $edition = "ee" }}{{- end }}
+{{- if eq $edition "se-plus" }}{{- $edition = "seplus" }}{{- end }}
+{{- $_ := set . "MODULE_EDITION" $edition }}
 
 {{- $_ := set $ "SOURCE_REPO" (env "SOURCE_REPO" "https://github.com") }}
 

@@ -8,11 +8,15 @@ git:
     to: /usr/local/go/linstor-csi
     commit: {{ include "get_oss_version_by_id" (list "LINSTOR_CSI" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
   - add: /images/{{ $.ImageName }}/patches
     to: /patches
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 mount:
@@ -50,8 +54,10 @@ git:
   - add: /tools/dev_images/additional_tools/alt/binary_replace.sh
     to: /binary_replace.sh
     stageDependencies:
+      install: []
       beforeSetup:
         - '**/*'
+      setup: []
 shell:
   beforeInstall:
     # base-images v3.0.x bakes a corrupt RPM database into builder/golang-alt:
@@ -101,19 +107,19 @@ image: {{ $.ImageName }}-distroless
 from: scratch
 final: false
 import:
-  - image: {{ $.ImageName }}-distroless-artifact
+  - from: {{ $.ImageName }}-distroless-artifact
     add: /relocate
     to: /
     before: setup
 ---
 image: {{ $.ImageName }}
-fromImage: {{ $.ImageName }}-distroless
+from: {{ $.ImageName }}-distroless
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /linstor-csi
     to: /linstor-csi
     before: setup
-  - image: {{ $.ImageName }}-binaries-artifact
+  - from: {{ $.ImageName }}-binaries-artifact
     add: /relocate
     to: /
     before: setup

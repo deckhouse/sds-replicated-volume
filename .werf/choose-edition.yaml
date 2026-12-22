@@ -7,6 +7,8 @@ git:
   - add: /openapi
     to: /openapi
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - '**/*'
 shell:

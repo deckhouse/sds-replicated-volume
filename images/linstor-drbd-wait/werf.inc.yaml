@@ -13,6 +13,8 @@ git:
     stageDependencies:
       install:
         - '**/*'
+      beforeSetup: []
+      setup: []
     excludePaths:
       - images/{{ $.ImageName }}/werf.yaml
 
@@ -26,7 +28,7 @@ from: {{ index $.Images "builder/golang" }}
 final: false
 
 import:
-  - image: {{ $.ImageName }}-src-artifact
+  - from: {{ $.ImageName }}-src-artifact
     add: /src
     to: /src
     before: install
@@ -83,7 +85,7 @@ image: {{ $.ImageName }}-distroless
 from: scratch
 final: false
 import:
-  - image: {{ $.ImageName }}-distroless-artifact
+  - from: {{ $.ImageName }}-distroless-artifact
     add: /relocate
     to: /
     before: setup
@@ -93,7 +95,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup

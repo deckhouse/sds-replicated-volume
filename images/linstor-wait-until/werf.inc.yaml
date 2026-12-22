@@ -9,12 +9,16 @@ git:
     to: /usr/local/go/{{ $.ImageName }}
     tag: v{{ include "get_oss_version_by_id" (list "LINSTOR_WAIT_UNTIL" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
   - add: /images/{{ $.ImageName }}/patches
     to: /patches
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
@@ -40,7 +44,7 @@ image: {{ $.ImageName }}
 from: {{ index $.Images "base/distroless" }}
 
 import:
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup

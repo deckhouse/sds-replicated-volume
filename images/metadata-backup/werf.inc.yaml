@@ -5,6 +5,8 @@ git:
   - add: /images/metadata-backup/backup.py
     to: /backup.py
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 shell:

@@ -10,6 +10,8 @@ git:
     to: /drbd-utils
     tag: v{{ include "get_oss_version_by_id" (list "DRBD_UTILS_LEGACY" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
@@ -18,6 +20,8 @@ git:
     to: /thin-send-recv
     tag: v{{ include "get_oss_version_by_id" (list "THIN_SEND_RECV" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
@@ -133,11 +137,18 @@ git:
     to: /drbd-reactor
     tag: v{{ include "get_oss_version_by_id" (list "DRBD_REACTOR" $.Root) }}
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
   - add: /images/{{ $.ImageName }}/patches
     to: /patches
+    stageDependencies:
+      install: []
+      beforeSetup: []
+      setup:
+        - "**/*"
 shell:
   beforeInstall:
     - export DEBIAN_FRONTEND=noninteractive
@@ -186,7 +197,7 @@ shell:
 image: {{ $.ImageName }}
 from: {{ index $.Images "builder/golang-alt" }}
 import:
-  - image: {{ $.ImageName }}-utils-artifact
+  - from: {{ $.ImageName }}-utils-artifact
     add: /
     to: /packages
     includePaths:
@@ -195,7 +206,7 @@ import:
       - thin-send-recv-*.rpm
     before: setup
 
-  - image: {{ $.ImageName }}-reactor-artifact
+  - from: {{ $.ImageName }}-reactor-artifact
     add: /
     to: /packages
     includePaths:
@@ -222,5 +233,4 @@ shell:
 imageSpec:
   config:
     entrypoint: ["/usr/sbin/drbd-reactor"]
----
-{{- include "vex mitigation" (list $ $.ImageName) }}
+vex: images/{{ $.ImageName }}/known_vulnerabilities.vex

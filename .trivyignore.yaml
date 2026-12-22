@@ -1,0 +1,5 @@
+secrets:
+  - id: private-key
+    paths:
+      - "/opt/svace/compilers/golangc-x64-linux/golangc/src/crypto/x509/platform_root_key.pem"
+    statement: "Public test key of the Go standard library. It comes with the Svace compiler in a layer of the builder/golang-alt base image."

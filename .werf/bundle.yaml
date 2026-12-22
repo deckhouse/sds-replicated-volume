@@ -16,11 +16,15 @@ git:
       - .release-notes
       - CHANGELOG
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
   - add: /.werf/tools
     to: /release-notes-tools
     stageDependencies:
+      install: []
+      beforeSetup: []
       setup:
         - "**/*"
 
@@ -54,25 +58,25 @@ image: bundle
 from: scratch
 import:
   # Rendering .werf/images-digests.yaml is required!
-  - image: images-digests
+  - from: images-digests
     add: /images_digests.json
     to: /images_digests.json
     after: setup
   # Rendering go-hooks is required!
-  - image: go-hooks-artifact
+  - from: go-hooks-artifact
     add: /go-hooks
     to: /hooks/go-hooks
     after: setup
   # Rendering .werf/choose-edition.yaml is required!
-  - image: choose-edition
+  - from: choose-edition
     add: /openapi
     to: /openapi
     after: setup
-  - image: docs-generator
+  - from: docs-generator
     add: /docs/RELEASE_NOTES.md
     to: /docs/RELEASE_NOTES.md
     after: setup
-  - image: docs-generator
+  - from: docs-generator
     add: /docs/RELEASE_NOTES.ru.md
     to: /docs/RELEASE_NOTES.ru.md
     after: setup
@@ -92,5 +96,4 @@ git:
       - templates
       - Chart.yaml
       - module.yaml
----
-{{- include "vex mitigation" (list $ "bundle") }}
+vex: known_vulnerabilities.vex

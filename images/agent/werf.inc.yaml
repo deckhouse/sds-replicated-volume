@@ -13,6 +13,8 @@ git:
     stageDependencies:
       install:
         - '**/*'
+      beforeSetup: []
+      setup: []
     excludePaths:
       - images/{{ $.ImageName }}/werf.yaml
 
@@ -39,7 +41,7 @@ image: {{ .ImageName }}-binaries-artifact
 from: {{ index $.Images "builder/golang-alt" }}
 final: false
 import:
-  - image: {{ .ImageName }}-src-artifact
+  - from: {{ .ImageName }}-src-artifact
     add: /src
     to: /src
     includePaths:
@@ -50,8 +52,10 @@ git:
   - add: /tools/dev_images/additional_tools/alt/binary_replace.sh
     to: /binary_replace.sh
     stageDependencies:
+      install: []
       beforeSetup:
         - '**/*'
+      setup: []
 shell:
   beforeInstall:
     # base-images v3.0.x bakes a corrupt RPM database into builder/golang-alt:
@@ -91,7 +95,7 @@ image: {{ .ImageName }}-golang-artifact
 from: {{ index $.Images "builder/golang-alpine" }}
 final: false
 import:
-  - image: {{ .ImageName }}-src-artifact
+  - from: {{ .ImageName }}-src-artifact
     add: /src
     to: /src
     excludePaths:
@@ -116,11 +120,11 @@ shell:
 image: {{ .ImageName }}
 from: {{ index $.Images "base/distroless" }}
 import:
-  - image: {{ $.ImageName }}-binaries-artifact
+  - from: {{ $.ImageName }}-binaries-artifact
     add: /relocate
     to: /
     before: setup
-  - image: {{ $.ImageName }}-golang-artifact
+  - from: {{ $.ImageName }}-golang-artifact
     add: /{{ $.ImageName }}
     to: /{{ $.ImageName }}
     before: setup
