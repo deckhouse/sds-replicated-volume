@@ -92,7 +92,7 @@ shell:
 
 ---
 image: {{ .ImageName }}-golang-artifact
-from: {{ index $.Images "builder/golang-alpine" }}
+from: {{ index $.Images (ternary "builder/golang" "builder/golang-alpine" (eq .SVACE_ENABLED "true")) }}
 final: false
 import:
   - from: {{ .ImageName }}-src-artifact
@@ -108,12 +108,18 @@ mount:
     to: /run/go-private-auth
 secrets:
 {{ include "secret for private go modules" . }}
+{{- if eq .SVACE_ENABLED "true" }}
+{{ include "ssdlc.svace.secrets" . }}
+{{- end }}
 
 shell:
   setup:
+    {{- include "svace toolchain for golang builds" . | nindent 4 }}
     {{- include "auth for private go modules" . | nindent 4 }}
     - cd /src/images/{{ $.ImageName }}/cmd
-    - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -tags {{ $.Root.MODULE_EDITION }} -o /{{ $.ImageName }}
+    - export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+    - |
+      {{- include "image-build.build" (set $ "BuildCommand" (printf `go build -ldflags="-s -w" -tags %s -o /%s` $.Root.MODULE_EDITION $.ImageName)) | nindent 6 }}
     - chmod +x /{{ $.ImageName }}
 
 ---

@@ -24,7 +24,7 @@ shell:
 
 ---
 image: {{ $.ImageName }}-golang-artifact
-from: {{ index $.Images "builder/golang-alpine" }}
+from: {{ index $.Images (ternary "builder/golang" "builder/golang-alpine" (eq .SVACE_ENABLED "true")) }}
 final: false
 
 import:
@@ -41,14 +41,20 @@ mount:
 
 secrets:
 {{ include "secret for private go modules" . }}
+{{- if eq .SVACE_ENABLED "true" }}
+{{ include "ssdlc.svace.secrets" . }}
+{{- end }}
 
 shell:
   setup:
+    {{- include "svace toolchain for golang builds" . | nindent 4 }}
     {{- include "auth for private go modules" . | nindent 4 }}
     - cd /src/images/{{ $.ImageName }}
     - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/linstor-viewer ./cmd/linstor-viewer
     - install -Dm 0755 /tmp/linstor-viewer ./internal/linstorbackup/embedded/linstor-viewer
-    - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags embed_linstor_viewer -ldflags="-s -w" -o /{{ $.ImageName }} ./cmd
+    - export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+    - |
+      {{- include "image-build.build" (set $ "BuildCommand" (printf `go build -tags embed_linstor_viewer -ldflags="-s -w" -o /%s ./cmd` $.ImageName)) | nindent 6 }}
     - chmod +x /{{ $.ImageName }}
 
 ---

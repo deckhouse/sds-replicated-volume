@@ -43,13 +43,19 @@ secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
 {{ include "secret for private go modules" . }}
+{{- if eq .SVACE_ENABLED "true" }}
+{{ include "ssdlc.svace.secrets" . }}
+{{- end }}
 
 shell:
   setup:
+    {{- include "svace toolchain for golang builds" . | nindent 4 }}
     {{- include "auth for private go modules" . | nindent 4 }}
     - cd /src/images/{{ $.ImageName }}/cmd
     - GOPROXY=$(cat /run/secrets/GOPROXY) go mod download
-    - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o /{{ $.ImageName }}
+    - export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+    - |
+      {{- include "image-build.build" (set $ "BuildCommand" (printf `go build -ldflags="-s -w" -o /%s` $.ImageName)) | nindent 6 }}
     # Absolute mode: see the note in .werf/defines/golang.tmpl -- `chmod +x` is masked by
     # the umask in effect and can leave the binary executable by root only.
     - chmod 0755 /{{ $.ImageName }}

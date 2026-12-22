@@ -90,3 +90,9 @@
     echo "GO_PRIVATE_TOKEN is empty: modules under ${GOPRIVATE} cannot be fetched"
   fi
 {{- end -}}
+
+{{- define "svace toolchain for golang builds" -}}
+{{- if eq .SVACE_ENABLED "true" }}
+{{- include "ssdlc.svace.tools" . }}
+{{- end }}
+{{- end -}}

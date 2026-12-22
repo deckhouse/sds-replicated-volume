@@ -12,9 +12,14 @@ config:
       - SOURCE_REPO
       - DISTRO_PACKAGES_PROXY
       - SOURCE_REPO_TAG
+      - SVACE_ENABLED
     allowUncommittedFiles:
       - "base_images.yml"
+  allowUncommittedTemplates:
+    - ".werf/ssdlc-svace.tmpl"
   secrets:
+    allowEnvVariables:
+      - SSDLC_SVACE_S3_KEY
     allowValueIds:
       - GOPROXY
       - SOURCE_REPO

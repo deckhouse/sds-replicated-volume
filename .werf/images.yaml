@@ -13,6 +13,8 @@
   {{- $_ := set $ctx "DistroPackagesProxy" $Root.DistroPackagesProxy }}
   {{- $_ := set $ctx "Versions" $Root.VERSIONS }}
   {{- $_ := set $ctx "Files" $Root.Files }}
+  {{- $_ := set $ctx "SVACE_ENABLED" (env "SVACE_ENABLED" "false") }}
+  {{- $_ := set $ctx "ProjectName" (printf "sds-replicated-volume/%s" $ctx.ImageName) }}
 ---
   {{- /* For Dockerfile just render it from the folder. */ -}}
   {{- if not (regexMatch "/werf.inc.yaml$" $path) }}

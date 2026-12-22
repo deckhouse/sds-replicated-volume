@@ -33,6 +33,9 @@ secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
 {{ include "secret for private go modules" . }}
+{{- if eq .SVACE_ENABLED "true" }}
+{{ include "ssdlc.svace.secrets" . }}
+{{- end }}
 
 shell:
   install:
@@ -44,7 +47,9 @@ shell:
            "auth for private go modules"), and the module cache is a tmp_dir mount
            that the next stage does not see: the build below downloads the modules
            again, so it needs the credentials of its own. */}}
+    {{- include "svace toolchain for golang builds" . | nindent 4 }}
     {{- include "auth for private go modules" . | nindent 4 }}
     - |
       cd /usr/src/app/hooks/go;
-      CGO_ENABLED=0 go build -a -gcflags=all="-l -B" -ldflags="-w -s" -o /go-hooks *.go;
+      export CGO_ENABLED=0
+      {{- include "image-build.build" (set $ "BuildCommand" `go build -a -gcflags=all="-l -B" -ldflags="-w -s" -o /go-hooks *.go`) | nindent 6 }}
