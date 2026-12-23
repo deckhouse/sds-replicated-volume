@@ -85,8 +85,16 @@ func TestRVRShadowDiskfulAdmission(t *testing.T) {
 	}
 	// Simulate an upgrade with an existing shadow and no controller running.
 	client := as(user)
-	if _, err := client.Create(ctx, replica("vol-0", "ShadowDiskful"), metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
+	// No policy exists yet, so Forbidden means the authorizer has not seen the new binding.
+	err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := client.Create(ctx, replica("vol-0", "ShadowDiskful"), metav1.CreateOptions{})
+		if apierrors.IsForbidden(err) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil {
+		t.Fatalf("creating a shadow replica before the policy: %v", err)
 	}
 	policy, policyBinding := renderAdmissionPolicy(t, "templates/rvr-shadow-diskful-policy.yaml")
 	admission := admin.AdmissionregistrationV1()
