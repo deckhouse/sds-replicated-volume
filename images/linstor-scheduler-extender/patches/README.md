@@ -49,6 +49,12 @@ Trivy finding against the built `linstor-scheduler-extender` binary
 (`golang.org/x/text` is already at the fixed v0.42.0). Applied after 005;
 `go.mod` / `go.sum` only.
 
+### 007-fix-cve-x-net.patch
+
+Raises `golang.org/x/net` v0.60.0 -> **v0.64.0** for **CVE-2026-97044** and
+**CVE-2026-97047** (fixed in 0.64.0), **CVE-2026-78661** and **CVE-2026-97045**.
+Applied after 006; `go.mod` / `go.sum` only.
+
 ### stork/stork.patch
 
 Changes to stork v2.11.5 (`LINSTOR_SCHEDULER_STORK` in `oss.yaml`), the library

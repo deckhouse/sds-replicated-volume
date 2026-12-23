@@ -22,3 +22,9 @@ after 002; `go.mod` / `go.sum` only.
 Raises `golang.org/x/net` v0.58.0 -> **v0.60.0** for **CVE-2026-78669** and
 `golang.org/x/text` v0.41.0 -> **v0.42.0** for **CVE-2026-56851**. Applied after
 003; `go.mod` / `go.sum` only.
+
+### 005-fix-cve.patch
+
+Raises `golang.org/x/net` v0.60.0 -> **v0.64.0** for **CVE-2026-97044** and
+**CVE-2026-97047** (fixed in 0.64.0), **CVE-2026-78661** and **CVE-2026-97045**.
+Applied after 004; `go.mod` / `go.sum` only.
