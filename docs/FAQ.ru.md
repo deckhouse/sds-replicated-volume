@@ -266,6 +266,40 @@ d8 k exec -n d8-sds-replicated-volume deploy/linstor-controller -- linstor stora
 После изменения параметров `drbdPortRange` (`minPort` / `maxPort`) перезапустите контроллер LINSTOR — новые настройки применятся только после перезапуска. Уже существующие DRBD-ресурсы продолжат работать на ранее назначенных портах.
 {{< /alert >}}
 
+## Как DRBD устанавливается на узлы Deckhouse Engine?
+
+{{< alert level="info" >}}
+Узлы Deckhouse Engine поддерживает только новый control plane. Control plane на базе LINSTOR не доставляет на них DRBD.
+{{< /alert >}}
+
+На узле Deckhouse Engine модуль не собирает DRBD: корневая файловая система узла доступна только для чтения. Узел получает готовые подписанные модули ядра DRBD в виде системного расширения из модуля [`storage-foundation`](/modules/storage-foundation/), поэтому в кластерах с такими узлами включите `storage-foundation`. Расширение запрашивает ресурс NodeExtensionRequest, который выбирает узлы по лейблу `storage.deckhouse.io/sds-replicated-volume-drbd`. Этот лейбл модуль ставит сам, не изменяйте его.
+
+Загрузка DRBD в работающее ядро считается операцией, прерывающей работу узла. Если в NodeGroup задан [`spec.disruptions.approvalMode: Manual`](/modules/node-manager/cr.html#nodegroup-v1-spec-disruptions-approvalmode), DRBD не загрузится, пока вы не подтвердите операцию на каждом узле. Узлы обрабатываются по одному, с обрабатываемого узла вытесняются поды.
+
+1. Проверьте состояние запроса. Пока он ждёт подтверждения, его фаза — `Pending`:
+
+   ```shell
+   d8 k get nodeextensionrequests
+   ```
+
+1. Найдите операции, ожидающие подтверждения:
+
+   ```shell
+   d8 k get nodeoperations -o json | jq -r '.items[] | select(.spec.approved == false) | "\(.metadata.name): \(.spec.cause)"'
+   ```
+
+   Для DRBD указана причина `kernel module(s) drbd, drbd_transport_tcp would be loaded into the running kernel`.
+
+1. Подтвердите операцию. Отозвать подтверждение нельзя:
+
+   ```shell
+   d8 k patch nodeoperation <OPERATION_NAME> --type merge -p '{"spec":{"approved":true}}'
+   ```
+
+1. Повторяйте эти шаги для следующего узла, пока запрос не перейдёт в фазу `Ready`.
+
+Загруженный модуль DRBD не выгружается, поэтому после перехода модуля на другую версию DRBD узел до перезагрузки работает с прежней. Перед перезагрузкой убедитесь, что NodeExtensionRequest для новой версии находится в фазе `Ready`: узел, перезагруженный раньше, запустится без DRBD.
+
 ## Как правильно перезагрузить узел с DRBD-ресурсами?
 
 {{< alert level="warning" >}}

@@ -260,6 +260,40 @@ Use the [`drbdPortRange`](./configuration.html#parameters-drbdportrange) setting
 After changing the [`drbdPortRange`](./configuration.html#parameters-drbdportrange) parameters (`minPort` / `maxPort`), restart the LINSTOR controller — the new settings take effect only after a restart. Existing DRBD resources continue to use their previously assigned ports.
 {{< /alert >}}
 
+## How is DRBD installed on Deckhouse Engine nodes?
+
+{{< alert level="info" >}}
+Deckhouse Engine nodes are supported only by the new control plane. The LINSTOR control plane does not deliver DRBD to them.
+{{< /alert >}}
+
+The module does not build DRBD on a Deckhouse Engine node: the root file system of the node is read-only. The node receives prebuilt signed DRBD kernel modules as a system extension from the [`storage-foundation`](/modules/storage-foundation/) module, so enable `storage-foundation` in clusters with such nodes. The extension is requested by a NodeExtensionRequest resource that selects the nodes by the `storage.deckhouse.io/sds-replicated-volume-drbd` label. The module sets this label itself; do not change it.
+
+Loading DRBD into a running kernel is a disruptive operation. If the NodeGroup has [`spec.disruptions.approvalMode: Manual`](/modules/node-manager/cr.html#nodegroup-v1-spec-disruptions-approvalmode), DRBD is not loaded until you approve the operation on every node. Nodes are processed one at a time, and Pods are evicted from the node being processed.
+
+1. Check the state of the request. While it waits for an approval, its phase is `Pending`:
+
+   ```shell
+   d8 k get nodeextensionrequests
+   ```
+
+1. Find the operations waiting for an approval:
+
+   ```shell
+   d8 k get nodeoperations -o json | jq -r '.items[] | select(.spec.approved == false) | "\(.metadata.name): \(.spec.cause)"'
+   ```
+
+   For DRBD the cause is `kernel module(s) drbd, drbd_transport_tcp would be loaded into the running kernel`.
+
+1. Approve the operation. An approval cannot be withdrawn:
+
+   ```shell
+   d8 k patch nodeoperation <OPERATION_NAME> --type merge -p '{"spec":{"approved":true}}'
+   ```
+
+1. Repeat these steps for the next node until the request becomes `Ready`.
+
+A loaded DRBD module is never unloaded, so after the module moves to another DRBD version the node keeps running the previous one until it is rebooted. Before the reboot, make sure that the NodeExtensionRequest for the new version is `Ready`: a node rebooted earlier starts without DRBD.
+
 ## How to properly reboot a node with DRBD resources?
 
 **Caution.** For greater stability of the module, do not reboot multiple nodes simultaneously.
