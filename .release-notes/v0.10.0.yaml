@@ -1,0 +1,33 @@
+date: "2026-12-22"
+
+summary: "A StorageClass that volumes still use is no longer deleted together with its `ReplicatedStorageClass`, disabling the module removes its labels from the nodes, and the new control plane can move all replicas off a node before the node is taken out of the cluster."
+
+highlights:
+  - "Deleting a `ReplicatedStorageClass` no longer removes its StorageClass while a PersistentVolume or an unbound PersistentVolumeClaim refers to it: the deletion waits and names what blocks it."
+  - "In the new control plane, a `ReplicatedNodeEviction` request moves every data and voting replica off a live node, and an old replica leaves only after its replacement is ready."
+  - "The module now requires Deckhouse 1.74 or later."
+
+new_features:
+  - "In the new control plane, the cluster-scoped `ReplicatedNodeEviction` resource (short name `rne`) prepares a live node for removal. While the request exists, the node receives no new data or voting replicas, and the existing ones are replaced on other nodes; a data replica leaves only after its replacement is `UpToDate`, including for volumes with a single replica. The `status` shows the progress and the volumes that cannot move, with the reason. Deleting the request before it completes cancels the eviction. Creating and deleting requests requires the `ClusterAdmin` access level or the storage subsystem superadministrator role."
+  - "In the new control plane, the `D8ReplicatedNodeEvictionBlocked` alert fires when an eviction has had blocked replicas and no move in progress for 30 minutes. The `sds_node_eviction_replicas` and `sds_node_eviction_blocked_oldest_timestamp_seconds` metrics show the state of every request."
+  - "The module works on clusters where Deckhouse keeps module settings in the `Module` resource of `deckhouse.io/v1beta1`: the policies that protect `newControlPlane` check this resource there instead of `ModuleConfig`."
+
+improvements:
+  - "Direct changes to the StorageClasses of the module are now rejected by a ValidatingAdmissionPolicy instead of a webhook, so the check does not depend on the `webhooks` Pods. As before, only annotations can be changed by hand. Deckhouse and `dhctl` are exempt, so `dhctl destroy` can delete these StorageClasses."
+  - "The `node-driver-registrar` container of `csi-node` no longer listens on port 4262 of every node. With `storage-foundation` v1.2.1 or later enabled, its startup and liveness probes check the registration of the driver with kubelet instead."
+
+fixes:
+  - "Deleting a `ReplicatedStorageClass` no longer deletes its StorageClass while PersistentVolumes or unbound PersistentVolumeClaims refer to it. In the LINSTOR control plane the resource stays in the `Terminating` phase, in the new control plane it reports `Ready=False` with the `InUse` reason; the message lists what still uses the class. The deletion finishes by itself once the class is unused. A StorageClass that has to be recreated after a change of its settings waits in the same way."
+  - "When the module is disabled, it removes its node labels and CSI topology labels, except the `storage.deckhouse.io/sds-replicated-volume-node` label on nodes that still host an `LVMVolumeGroup`: the label may be what keeps the `sds-node-configurator` agent there, and only the agent removes an `LVMVolumeGroup` and its `LVMLogicalVolume`s. Remove the label with `d8 k label node <node-name> storage.deckhouse.io/sds-replicated-volume-node-` after the cleanup."
+  - "The `D8DrbdSpaasPodIsNotReady` alert no longer fires because of a terminated `spaas` Pod left after a graceful node shutdown while its replacement is ready."
+  - "In the new control plane, the status of a `ReplicatedVolumeReplica` or `DRBDResource` no longer stays outdated, for example degraded, after its state changed and quickly returned."
+
+breaking:
+  - "The module requires Deckhouse 1.74 or later; the previous releases supported 1.72 and 1.73."
+
+upgrade_notes:
+  - "Clusters on Deckhouse 1.72 and 1.73 stay on the installed version of the module. Update Deckhouse to 1.74 or later to receive this release."
+  - "Scripts that delete a `ReplicatedStorageClass` before its volumes now have to wait: the resource remains until the PersistentVolumes and unbound PersistentVolumeClaims of its StorageClass are gone."
+
+docs:
+  - "The FAQ describes how to take a live node out of service with `ReplicatedNodeEviction` and how to read the status of the request. The overview, usage examples, FAQ and parameter descriptions have been revised."
