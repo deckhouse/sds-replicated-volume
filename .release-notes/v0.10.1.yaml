@@ -1,0 +1,28 @@
+date: "2026-12-23"
+
+summary: "The agent of the new control plane waits for DRBD 9 instead of starting with incomplete capabilities, known vulnerabilities in the LINSTOR components are fixed, and the controller prepares Deckhouse Engine nodes for the delivery of DRBD."
+
+highlights:
+  - "In the new control plane, an agent that starts while the DRBD kernel module is still being built no longer loses `ShadowDiskful` support until its next restart."
+  - "Vulnerabilities in the third-party LINSTOR components and in the system packages of the images are fixed."
+  - "This version also delivers all changes of v0.10.0, which was not published to the release channels."
+
+new_features:
+  - "In the new control plane, the controller sets the `storage.deckhouse.io/sds-replicated-volume-drbd` label with the required DRBD version on the nodes where the agent runs. By this label the `storage-foundation` module selects the Deckhouse Engine nodes that receive prebuilt DRBD kernel modules. The delivery itself requires a `storage-foundation` version later than v1.3.0."
+
+fixes:
+  - "In the new control plane, the agent waits for DRBD 9 before detecting the capabilities of the kernel module. Starting during a kernel module build no longer disables `ShadowDiskful` support until the next agent restart. Until DRBD 9 is loaded, the agent Pod on the node stays not ready."
+  - "In the new control plane, deleting an attached volume together with its replicas no longer stalls the detachment: the DRBD addresses are kept while connections are still active."
+  - "In the new control plane, only the controller of the module can create a `ReplicatedVolumeReplica` with `spec.type: ShadowDiskful` or change the type of an existing one to `ShadowDiskful`, even when no LVM volume group is specified."
+
+security:
+  - "`golang.org/x/net` is updated in the LINSTOR affinity controller, CSI driver, scheduler extender and `k8s-await-election`: CVE-2026-97044, CVE-2026-97047, CVE-2026-78661, CVE-2026-97045."
+  - "`swag/yamlutils` is updated in the LINSTOR CSI driver: CVE-2026-85280."
+  - "The base images are updated to v4.0.30, which brings newer versions of system packages, including curl, openssl, krb5 and glib2."
+
+upgrade_notes:
+  - "When upgrading from v0.9.19 or earlier, read the v0.10.0 release notes as well: the module requires Deckhouse 1.74 or later, and a `ReplicatedStorageClass` is deleted only after its volumes are gone."
+  - "In the new control plane, a `ReplicatedVolumeReplica` of type `ShadowDiskful` cannot be restored from a backup or a manifest if the object no longer exists. Updating an existing one without changing its type still works."
+
+docs:
+  - "The FAQ describes how DRBD is installed on Deckhouse Engine nodes and how to approve loading it."
