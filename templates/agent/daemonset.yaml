@@ -83,6 +83,14 @@ spec:
       - name: agent
         image: {{ include "helm_lib_module_image" (list . "agent") }}
         imagePullPolicy: IfNotPresent
+        startupProbe:
+          httpGet:
+            path: /healthz
+            host: 127.0.0.1
+            port: 4269
+            scheme: HTTP
+          periodSeconds: 5
+          failureThreshold: 720
         readinessProbe:
           httpGet:
             path: /readyz

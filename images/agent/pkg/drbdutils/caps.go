@@ -19,8 +19,15 @@ package drbdutils
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"os"
+	"regexp"
 	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // FlantExtensionsSupported indicates whether the running DRBD kernel module
@@ -28,52 +35,68 @@ import (
 // Detected once at startup via DetectCapabilities().
 var FlantExtensionsSupported bool
 
-// ProcDRBDPath is the path to /proc/drbd. Overridable in tests.
-var ProcDRBDPath = "/proc/drbd"
+const procDRBDPath = "/proc/drbd"
 
-// DetectCapabilities ensures the DRBD kernel module is loaded, then reads
-// /proc/drbd, parses the DRBD kernel module version, and sets capability flags.
-// The version line looks like:
-//
-//	version: 9.2.13-flant.1 (api:2/proto:118-122)
-//
-// If the version string contains "-flant", FlantExtensionsSupported is set to true.
-//
-// A "drbdsetup status" is run first purely for its side effect: when
-// /sys/module/drbd does not exist, drbdsetup triggers a module load and
-// initializes it, so the /proc/drbd read below (and any /sys/module/drbd access
-// by the caller) observe a loaded module. The status output is irrelevant; the
-// command's error is returned so the caller can report a non-zero exit.
-func DetectCapabilities(ctx context.Context) error {
-	_, statusErr := ExecuteStatus(ctx, "")
+var versionHeader = regexp.MustCompile(`^version:\s+([0-9]+\.[0-9]+(?:\.[0-9]+)*(?:[-+][^\s]+)?)(?:\s|$)`)
 
-	version := readDRBDVersion()
-	FlantExtensionsSupported = strings.Contains(version, "-flant")
-
-	return statusErr
+// DetectCapabilities triggers module loading, then waits for DRBD 9 before
+// publishing the process-wide capability flags. Bashible may still be building
+// it or replacing the in-tree DRBD 8 when the agent starts.
+func DetectCapabilities(
+	ctx context.Context,
+	status func(context.Context, string) (StatusResult, error),
+	readVersion func() (string, error),
+) error {
+	// drbdsetup status triggers a module load if the module is available.
+	if _, err := status(ctx, ""); err != nil {
+		slog.WarnContext(ctx, "DRBD capability detection: initial drbdsetup status failed", "err", err)
+	}
+	return waitForDRBD9(ctx, readVersion)
 }
 
-// readDRBDVersion reads the first line of /proc/drbd and extracts the version string.
-func readDRBDVersion() string {
-	f, err := os.Open(ProcDRBDPath)
+func waitForDRBD9(ctx context.Context, readVersion func() (string, error)) error {
+	var lastState string
+	var lastLog time.Time
+	return wait.PollUntilContextCancel(ctx, 5*time.Second, true, func(context.Context) (bool, error) {
+		version, err := readVersion()
+		if err == nil && strings.HasPrefix(version, "9.") {
+			FlantExtensionsSupported = strings.Contains(version, "-flant")
+			return true, nil
+		}
+		state := "found DRBD " + version
+		if errors.Is(err, os.ErrNotExist) {
+			state = procDRBDPath + " is missing"
+		} else if err != nil {
+			state = err.Error()
+		}
+		if state != lastState || time.Since(lastLog) >= time.Minute {
+			slog.InfoContext(ctx, "Waiting for bashible to build and load DRBD 9", "state", state)
+			lastState, lastLog = state, time.Now()
+		}
+		return false, nil
+	})
+}
+
+// ReadDRBDVersion extracts the kernel module version from the first line of /proc/drbd.
+func ReadDRBDVersion() (string, error) {
+	f, err := os.Open(procDRBDPath)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	if !scanner.Scan() {
-		return ""
+	if !scanner.Scan() && scanner.Err() != nil {
+		return "", scanner.Err()
 	}
 
-	// Line format: "version: 9.2.13-flant.1 (api:2/proto:118-122)"
-	line := scanner.Text()
-	_, after, found := strings.Cut(line, "version: ")
-	if !found {
-		return ""
-	}
+	return parseDRBDVersion(scanner.Text())
+}
 
-	// Take only the version part (before the first space)
-	version, _, _ := strings.Cut(after, " ")
-	return version
+func parseDRBDVersion(line string) (string, error) {
+	match := versionHeader.FindStringSubmatch(line)
+	if match == nil {
+		return "", fmt.Errorf("unparsable %s header: %.120q", procDRBDPath, line)
+	}
+	return match[1], nil
 }

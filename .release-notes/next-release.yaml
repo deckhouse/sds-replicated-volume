@@ -19,3 +19,6 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
+
+fixes:
+  - "The agent waits for DRBD 9 before detecting kernel capabilities. Starting during a kernel module build no longer disables ShadowDiskful support until the next agent restart."

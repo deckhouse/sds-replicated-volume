@@ -86,8 +86,8 @@ func run(ctx context.Context, log logger.Logger) (err error) {
 	// Detect capabilities first: it runs "drbdsetup status", which loads and
 	// initializes the DRBD kernel module when /sys/module/drbd is absent. The
 	// usermode-helper write below targets /sys/module/drbd and needs it present.
-	if err := drbdutils.DetectCapabilities(ctx); err != nil {
-		log.Warn("DRBD capability detection: drbdsetup status failed", "err", err)
+	if err := drbdutils.DetectCapabilities(ctx, drbdutils.ExecuteStatus, drbdutils.ReadDRBDVersion); err != nil {
+		return err
 	}
 	log.Info("DRBD capabilities detected", "flantExtensions", drbdutils.FlantExtensionsSupported)
 
