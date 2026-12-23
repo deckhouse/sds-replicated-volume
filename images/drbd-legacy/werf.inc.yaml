@@ -10,6 +10,11 @@ git:
       beforeSetup:
         - "**/*"
       setup: []
+
+secrets:
+- id: SOURCE_REPO
+  value: {{ $.SOURCE_REPO }}
+
 shell:
   beforeInstall:
     - export DEBIAN_FRONTEND=noninteractive
@@ -32,7 +37,7 @@ shell:
     - chmod +x /install
     - chmod +x /uninstall
   setup:
-    - git clone --depth 1 --branch drbd-{{ include "get_oss_version_by_id" (list "DRBD_LEGACY" $.Root) }} {{ $.Root.SOURCE_REPO }}/LINBIT/drbd.git /drbd
+    - git clone --depth 1 --branch drbd-{{ include "get_oss_version_by_id" (list "DRBD_LEGACY" $.Root) }} $(cat /run/secrets/SOURCE_REPO)/LINBIT/drbd.git /drbd
     - cd /drbd
     - git submodule update --init --recursive
     - sed -e "s/\<curl\>/d8-curl -k/g" -i /drbd/drbd/drbd-kernel-compat/gen_compat_patch.sh

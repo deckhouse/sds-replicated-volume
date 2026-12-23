@@ -5,6 +5,8 @@ from: {{ index $.Images "builder/golang-alt" }}
 final: false
 
 secrets:
+- id: SOURCE_REPO
+  value: {{ $.SOURCE_REPO }}
 {{ include "secret for private go modules" . }}
 
 git:
@@ -92,7 +94,7 @@ shell:
 
     # clone thin-send-recv git repo
     {{- $ctx := dict }}
-    {{- $_ := set $ctx "repo" (printf "%s/LINBIT/thin-send-recv" $.Root.SOURCE_REPO) }}
+    {{- $_ := set $ctx "repo" "$(cat /run/secrets/SOURCE_REPO)/LINBIT/thin-send-recv" }}
     {{- $_ := set $ctx "branch" (printf "v%s" (include "get_oss_version_by_id" (list "THIN_SEND_RECV" $.Root))) }}
     {{- $_ := set $ctx "folder" "/thin-send-recv" }}
     {{- include "utils:checkout-git" $ctx | nindent 2 }}
@@ -134,6 +136,11 @@ git:
       beforeSetup: []
       setup:
         - "**/*"
+
+secrets:
+- id: SOURCE_REPO
+  value: {{ $.SOURCE_REPO }}
+
 shell:
   beforeInstall:
     - export DEBIAN_FRONTEND=noninteractive
@@ -156,7 +163,7 @@ shell:
     {{- include "utils:prepare-rpm-build" $ctx | nindent 2 }}
   setup:
     {{- $ctx := dict }}
-    {{- $_ := set $ctx "repo" (printf "%s/LINBIT/drbd-reactor" $.Root.SOURCE_REPO) }}
+    {{- $_ := set $ctx "repo" "$(cat /run/secrets/SOURCE_REPO)/LINBIT/drbd-reactor" }}
     {{- $_ := set $ctx "branch" (printf "v%s" (include "get_oss_version_by_id" (list "DRBD_REACTOR" $.Root))) }}
     {{- $_ := set $ctx "folder" "/drbd-reactor" }}
     {{- include "utils:checkout-git" $ctx | nindent 2 }}

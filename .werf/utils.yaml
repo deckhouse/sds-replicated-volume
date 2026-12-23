@@ -2,7 +2,8 @@
   utils:checkout-git clone a specified Git repo and its submodules
   Parameters (* for required):
     * .folder     - Folder path to which clone the repo
-    * .repo       - Git repo URL
+    * .repo       - Git repo URL. It becomes part of the stage digest, so take SOURCE_REPO from the
+                    secret: in CI it holds the token of the job, and promote could not find the stages.
     * .branch     - Name of branch/commit/tag to clone
       .submodules - String with submodules and their's branches like: "submodule1-name=submodule1-branch submodule2-name="
                     If branch is not set then branch will use from .git-submodules file
@@ -44,7 +45,7 @@
 {{ end }}
 
 {{ define "utils:checkout-git" }}
-  - 'echo ">>> utils:checkout-git <<< folder={{ .folder }} repo={{ .repo }} branch={{ .branch }}"'
+  - 'echo ">>> utils:checkout-git <<< folder={{ .folder }} branch={{ .branch }}"'
   # Clone just the repository's .git folder
   - git clone --no-checkout --depth 1 --branch {{ .branch }} {{ .repo }} /git-repo.tmp
   # Move the .git folder to the directory with the files.
