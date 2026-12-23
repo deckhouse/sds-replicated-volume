@@ -75,20 +75,22 @@ spec:
         protocol: TCP
         metadata:
           description: |
-            Port `4215` of the agent container, bound on the node because the Pod runs in the host network. The agent serves its metrics to Prometheus on it over HTTPS and checks every scrape for access to `daemonsets/prometheus-metrics`.
+            Port `4215` of the agent container, bound on the node because the Pod runs in the host network. The agent serves its metrics to Prometheus on it over HTTPS and checks every scrape for access to `daemonsets/prometheus-metrics`. On `127.0.0.1` of the same port it answers the kubelet health probes.
           {{- if $speSupportsRussianJustification }}
           descriptionRu: |-
             Агент отдаёт Prometheus метрики по HTTPS на порту `4215` узла. Для каждого запроса проверяются права
-            доступа к `daemonsets/prometheus-metrics`.
+            доступа к `daemonsets/prometheus-metrics`. На `127.0.0.1` того же порта агент отвечает на
+            health-пробы kubelet.
           {{- end }}
       - port: 4273
         protocol: TCP
         metadata:
           description: |
-            Port `4273` of kube-rbac-proxy-drbd, bound on the node because the Pod runs in the host network. It serves the DRBD metrics of drbd-reactor to Prometheus.
+            Port `4273` of kube-rbac-proxy-drbd, bound on the node because the Pod runs in the host network. It serves the DRBD metrics of drbd-reactor to Prometheus. drbd-reactor itself listens on `127.0.0.1` of the same port.
           {{- if $speSupportsRussianJustification }}
           descriptionRu: |-
-            Kube-rbac-proxy-drbd отдаёт Prometheus метрики drbd-reactor на порту `4273` узла.
+            Kube-rbac-proxy-drbd отдаёт Prometheus метрики drbd-reactor на порту `4273` узла. Сам drbd-reactor
+            слушает `127.0.0.1` на том же порту.
           {{- end }}
   volumes:
     types:

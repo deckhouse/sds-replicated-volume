@@ -87,7 +87,7 @@ spec:
           httpGet:
             path: /healthz
             host: 127.0.0.1
-            port: 4269
+            port: 4215
             scheme: HTTP
           periodSeconds: 5
           failureThreshold: 720
@@ -95,7 +95,7 @@ spec:
           httpGet:
             path: /readyz
             host: 127.0.0.1
-            port: 4269
+            port: 4215
             scheme: HTTP
           initialDelaySeconds: 5
           failureThreshold: 2
@@ -104,7 +104,7 @@ spec:
           httpGet:
             path: /healthz
             host: 127.0.0.1
-            port: 4269
+            port: 4215
             scheme: HTTP
           periodSeconds: 1
           failureThreshold: 3
@@ -140,7 +140,7 @@ spec:
           - name: METRICS_AUTHORIZATION_DAEMONSET
             value: agent
           - name: HEALTH_PROBE_BIND_ADDRESS
-            value: "127.0.0.1:4269"
+            value: "127.0.0.1:4215"
         ports:
           - containerPort: 4215
             hostPort: 4215
@@ -175,7 +175,7 @@ spec:
           httpGet:
             host: 127.0.0.1
             path: /
-            port: 4274
+            port: 4273
             scheme: HTTP
           periodSeconds: 10
           successThreshold: 1
@@ -219,7 +219,7 @@ spec:
           - name: KUBE_RBAC_PROXY_CONFIG
             value: |
               upstreams:
-              - upstream: http://127.0.0.1:4274
+              - upstream: http://127.0.0.1:4273
                 path: /
                 authorization:
                   resourceAttributes:

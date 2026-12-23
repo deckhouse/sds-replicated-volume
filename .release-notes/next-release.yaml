@@ -6,7 +6,8 @@ highlights: []
 
 # Optional sections — delete rather than leave empty.
 # new_features: []
-# improvements: []
+improvements:
+  - "In the new control plane, the agent Pods no longer listen on ports 4269 and 4274 of the nodes: the loopback endpoints use ports 4215 and 4273, which the metrics already take."
 # fixes: []
 # security: []
 # breaking: []
