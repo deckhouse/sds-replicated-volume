@@ -1,0 +1,33 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Chart.Name }}-rvr-shadow-diskful.deckhouse.io
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["storage.deckhouse.io"]
+        apiVersions: ["*"]
+        resources: ["replicatedvolumereplicas"]
+        operations: ["CREATE", "UPDATE"]
+        scope: Cluster
+  matchConditions:
+    - name: entering-shadow-diskful
+      expression: |
+        has(object.spec) && has(object.spec.type) && object.spec.type == 'ShadowDiskful' &&
+        (oldObject == null || !has(oldObject.spec) || !has(oldObject.spec.type) || oldObject.spec.type != 'ShadowDiskful')
+  validations:
+    - expression: 'request.userInfo.username == "system:serviceaccount:d8-{{ .Chart.Name }}:controller"'
+      message: "Only the sds-replicated-volume controller may set spec.type to ShadowDiskful"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Chart.Name }}-rvr-shadow-diskful.deckhouse.io
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+spec:
+  policyName: {{ .Chart.Name }}-rvr-shadow-diskful.deckhouse.io
+  validationActions: ["Deny", "Audit"]

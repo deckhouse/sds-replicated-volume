@@ -7,10 +7,13 @@ highlights: []
 # Необязательные разделы — пустые не оставлять, а удалять.
 # new_features: []
 # improvements: []
-# fixes: []
+fixes:
+  - "Только контроллер модуля sds-replicated-volume может создать ReplicatedVolumeReplica с типом ShadowDiskful или изменить тип реплики на ShadowDiskful, даже если группа томов LVM не указана."
+  - "Агент дожидается загрузки DRBD 9 перед определением возможностей модуля ядра. Запуск во время сборки модуля больше не отключает поддержку ShadowDiskful до перезапуска агента."
 # security: []
 # breaking: []
-# upgrade_notes: []
+upgrade_notes:
+  - "Восстановить `ReplicatedVolumeReplica` с типом `ShadowDiskful` из резервной копии или манифеста нельзя, если такого объекта уже нет. Обновлять существующий объект без смены типа по-прежнему можно."
 # known_issues: []
 # docs: []
 # dependencies:
@@ -19,6 +22,3 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
-
-fixes:
-  - "Агент дожидается загрузки DRBD 9 перед определением возможностей модуля ядра. Запуск во время сборки модуля больше не отключает поддержку ShadowDiskful до перезапуска агента."

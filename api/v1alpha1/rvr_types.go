@@ -177,6 +177,8 @@ type ReplicatedVolumeReplicaSpec struct {
 	// +optional
 	LVMVolumeGroupThinPoolName string `json:"lvmVolumeGroupThinPoolName,omitempty"`
 
+	// Replica type. Only the sds-replicated-volume controller may create a replica
+	// with type ShadowDiskful or change an existing replica to ShadowDiskful.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Enum=Diskful;ShadowDiskful;Access;TieBreaker
 	Type ReplicaType `json:"type"`

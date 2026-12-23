@@ -66,7 +66,7 @@ func TestStorageClassPolicyAdmission(t *testing.T) {
 	if _, err := admin.RbacV1().ClusterRoleBindings().Create(ctx, binding, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	policy, policyBinding := renderStorageClassPolicy(t)
+	policy, policyBinding := renderAdmissionPolicy(t, "templates/storageclass-policy.yaml")
 	if _, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Create(ctx, policy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -161,14 +161,14 @@ func impersonatedClient(t *testing.T, cfg *rest.Config, name string) kubernetes.
 	return client
 }
 
-func renderStorageClassPolicy(t *testing.T) (*admissionv1.ValidatingAdmissionPolicy, *admissionv1.ValidatingAdmissionPolicyBinding) {
+func renderAdmissionPolicy(t *testing.T, path string) (*admissionv1.ValidatingAdmissionPolicy, *admissionv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
 	c, err := loader.LoadDir("..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Templates = slices.DeleteFunc(c.Templates, func(file *chart.File) bool {
-		return file.Name != "templates/storageclass-policy.yaml" && !strings.HasPrefix(file.Name, "templates/_")
+		return file.Name != path && !strings.HasPrefix(file.Name, "templates/_")
 	})
 	values := object{"global": object{"deckhouseVersion": "1.74.0"}}
 	renderValues, err := chartutil.ToRenderValues(c, values, chartutil.ReleaseOptions{
@@ -183,7 +183,7 @@ func renderStorageClassPolicy(t *testing.T) (*admissionv1.ValidatingAdmissionPol
 	}
 	var policy *admissionv1.ValidatingAdmissionPolicy
 	var binding *admissionv1.ValidatingAdmissionPolicyBinding
-	for _, manifest := range releaseutil.SplitManifests(files[c.Name()+"/templates/storageclass-policy.yaml"]) {
+	for _, manifest := range releaseutil.SplitManifests(files[c.Name()+"/"+path]) {
 		var metadata metav1.TypeMeta
 		if err := yaml.Unmarshal([]byte(manifest), &metadata); err != nil {
 			t.Fatal(err)

@@ -104,8 +104,9 @@ spec:
                 - message: replicatedVolumeName is immutable
                   rule: self == oldSelf
               type:
-                description: ReplicaType enumerates possible values for ReplicatedVolumeReplica
-                  spec.type and status.effectiveType fields.
+                description: |-
+                  Replica type. Only the sds-replicated-volume controller may create a replica
+                  with type ShadowDiskful or change an existing replica to ShadowDiskful.
                 enum:
                 - Diskful
                 - ShadowDiskful

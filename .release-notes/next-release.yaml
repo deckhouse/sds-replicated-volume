@@ -7,10 +7,13 @@ highlights: []
 # Optional sections — delete rather than leave empty.
 # new_features: []
 # improvements: []
-# fixes: []
+fixes:
+  - "Only the sds-replicated-volume controller can create a ReplicatedVolumeReplica with spec.type ShadowDiskful or change its type to ShadowDiskful, even when no LVM volume group is specified."
+  - "The agent waits for DRBD 9 before detecting kernel capabilities. Starting during a kernel module build no longer disables ShadowDiskful support until the next agent restart."
 # security: []
 # breaking: []
-# upgrade_notes: []
+upgrade_notes:
+  - "Restoring a `ReplicatedVolumeReplica` of type `ShadowDiskful` from a backup or a manifest is rejected if the object no longer exists. Updating an existing one without changing its type still works."
 # known_issues: []
 # docs: []
 # dependencies:
@@ -19,6 +22,3 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
-
-fixes:
-  - "The agent waits for DRBD 9 before detecting kernel capabilities. Starting during a kernel module build no longer disables ShadowDiskful support until the next agent restart."
