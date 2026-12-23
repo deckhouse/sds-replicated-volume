@@ -2,7 +2,7 @@ module github.com/deckhouse/sds-replicated-volume/images/linstor-drbd-wait
 
 go 1.27.5
 
-require github.com/deckhouse/sds-common-lib v0.32.1
+require github.com/deckhouse/sds-common-lib v0.32.2
 
 require (
 	4d63.com/gocheckcompilerdirectives v1.3.0 // indirect

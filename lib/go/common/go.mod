@@ -3,7 +3,7 @@ module github.com/deckhouse/sds-replicated-volume/lib/go/common
 go 1.27.5
 
 require (
-	github.com/deckhouse/sds-common-lib v0.32.1
+	github.com/deckhouse/sds-common-lib v0.32.2
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/zapr v1.3.0
 	github.com/pilebones/go-udev v0.9.0
