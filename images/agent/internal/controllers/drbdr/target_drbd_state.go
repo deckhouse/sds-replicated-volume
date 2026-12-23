@@ -60,6 +60,19 @@ func computeTargetDRBDActions(iState IntendedDRBDState, aState ActualDRBDState) 
 	return res
 }
 
+// An unresolved path must not be interpreted as a request to remove
+// the corresponding kernel path or to create a peer without a path.
+func missingLocalEndpoint(state IntendedDRBDState) error {
+	for _, peer := range state.Peers() {
+		for _, path := range peer.Paths() {
+			if path.LocalIPv4() == "" || path.LocalPort() == 0 {
+				return fmt.Errorf("no local endpoint for network %q (peer %d)", path.SystemNetworkName(), peer.NodeID())
+			}
+		}
+	}
+	return nil
+}
+
 // computeBringUpActions computes actions to bring DRBD to intended state.
 // Precondition: aState is valid (not zero).
 // Uses convergent pattern: each section ensures its component exists and is configured correctly,
@@ -92,6 +105,12 @@ func computeBringUpActions(iState IntendedDRBDState, aState ActualDRBDState) (re
 
 	// 4. Handle disk (detach if changing, attach if missing, reconcile options)
 	res = append(res, computeDiskActions(minor, iState, aState)...)
+
+	// Stop at the peer phase, just as a failed new-path would. Do not
+	// skip disk reconciliation or proceed to a quorum raise or promotion.
+	if missingLocalEndpoint(iState) != nil {
+		return res
+	}
 
 	// 5. Peers
 	toAdd, existing, toRemove := maps.IntersectItersKeyFunc(

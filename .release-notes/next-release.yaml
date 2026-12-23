@@ -8,6 +8,7 @@ highlights: []
 # new_features: []
 # improvements: []
 fixes:
+  - "Deleting an attached volume and its replicas together no longer stalls detachment because DRBD addresses disappear while connections are still active."
   - "Only the sds-replicated-volume controller can create a ReplicatedVolumeReplica with spec.type ShadowDiskful or change its type to ShadowDiskful, even when no LVM volume group is specified."
   - "The agent waits for DRBD 9 before detecting kernel capabilities. Starting during a kernel module build no longer disables ShadowDiskful support until the next agent restart."
 # security: []

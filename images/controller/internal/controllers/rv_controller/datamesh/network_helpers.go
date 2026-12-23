@@ -84,7 +84,7 @@ func repairAddresses(gctx *globalContext) bool {
 	changed := false
 	for i := range gctx.allReplicas {
 		rctx := &gctx.allReplicas[i]
-		if rctx.member == nil || rctx.rvr == nil {
+		if rctx.member == nil || rctx.rvr == nil || len(rctx.rvr.Status.Addresses) == 0 {
 			continue
 		}
 		if repairMemberAddresses(rctx.member, rctx.rvr.Status.Addresses, targetNets) {
@@ -244,7 +244,8 @@ func needsAddressRepair(gctx *globalContext) bool {
 
 	for i := range gctx.allReplicas {
 		rctx := &gctx.allReplicas[i]
-		if rctx.member == nil || rctx.rvr == nil {
+		// An empty observation cannot replace a member's required addresses.
+		if rctx.member == nil || rctx.rvr == nil || len(rctx.rvr.Status.Addresses) == 0 {
 			continue
 		}
 

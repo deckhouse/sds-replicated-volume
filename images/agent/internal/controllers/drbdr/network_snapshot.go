@@ -35,7 +35,7 @@ type networkSnapshot struct {
 
 func (r *Reconciler) getNetworkSnapshot(ctx context.Context, resource *v1alpha1.DRBDResource) networkSnapshot {
 	snapshot := networkSnapshot{addresses: make(map[string]string)}
-	if resource.Spec.State == v1alpha1.DRBDResourceStateDown || isInDeletion(resource) {
+	if !isUpAndNotInCleanup(resource) {
 		return snapshot
 	}
 	var required []string

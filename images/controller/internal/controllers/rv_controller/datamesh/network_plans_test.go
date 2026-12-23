@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1alpha1 "github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 )
@@ -56,6 +57,22 @@ func mkPeerConnectedOnNetwork(peerName string, networks ...string) v1alpha1.Repl
 //
 
 var _ = Describe("RepairNetworkAddresses guard", func() {
+	It("keeps the last published address while a terminating member has no reported addresses", func() {
+		m := mkMember("rv-1-0", v1alpha1.DatameshMemberTypeDiskful, "node-1")
+		addr := mkAddr("Internal", "192.0.2.1", 7000)
+		m.Addresses = []v1alpha1.DRBDResourceAddressStatus{addr}
+		m.Attached = true
+		rv := mkRV(5, []v1alpha1.DatameshMember{m}, nil, nil)
+		rv.Status.Datamesh.SystemNetworkNames = []string{"Internal"}
+		rvr := mkRVR(m.Name, m.NodeName, 5)
+		now := metav1.Now()
+		rvr.DeletionTimestamp = &now
+		rvr.Status.Addresses = nil
+		ProcessTransitions(context.Background(), rv, nil, []*v1alpha1.ReplicatedVolumeReplica{rvr}, nil, FeatureFlags{})
+		Expect(rv.Status.Datamesh.Members).To(HaveLen(1))
+		Expect(rv.Status.Datamesh.Members[0].Addresses).To(ConsistOf(addr))
+	})
+
 	It("guard blocks: RVR addresses don't match datamesh target", func() {
 		// Member has wrong IP (dispatcher triggers), but RVR has [A, B]
 		// while datamesh target is [A] → guard blocks.

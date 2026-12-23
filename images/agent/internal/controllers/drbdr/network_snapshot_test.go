@@ -97,7 +97,14 @@ func TestFullReconcileSDNConditionRecovery(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(resource).WithObjects(resource, nns, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}).
 		WithIndex(resource, indexes.IndexFieldDRBDRByNodeName, func(client.Object) []string { return []string{"node-a"} }).Build()
 	name := DRBDNameFromK8SName(resource.Name)
-	observed := drbdutils.StatusResult{{Name: name, Role: "Secondary", Devices: []drbdutils.Device{{Volume: 0, Minor: 1000, DiskState: "Diskless"}}, Connections: []drbdutils.Connection{{PeerNodeID: 1, Paths: []drbdutils.Path{{ThisHost: drbdutils.Host{Address: "192.0.2.1", Port: 7000}}}}}}}
+	observed := drbdutils.StatusResult{{
+		Name: name, Role: "Secondary", Devices: []drbdutils.Device{{Volume: 0, Minor: 1000, DiskState: "Diskless"}},
+		Connections: []drbdutils.Connection{{PeerNodeID: 1, Paths: []drbdutils.Path{{
+			ThisHost:    drbdutils.Host{Address: "192.0.2.1", Port: 7000},
+			RemoteHost:  drbdutils.Host{Address: "192.0.2.2", Port: 7000},
+			Established: true,
+		}}}},
+	}}
 	statusJSON, err := json.Marshal(observed)
 	g.Expect(err).NotTo(HaveOccurred())
 	showJSON, err := json.Marshal([]drbdutils.ShowResource{{Resource: name}})
@@ -138,6 +145,71 @@ func TestFullReconcileSDNConditionRecovery(t *testing.T) {
 			g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(condition.Reason).To(Equal(v1alpha1.DRBDResourceCondConfiguredReasonSystemNetworkAddressUnavailable))
 			g.Expect(resource.Status.Addresses).To(BeEmpty())
+		}
+	}
+
+	// While a foreign finalizer keeps the resource up, a published
+	// endpoint survives loss of the SDN object.
+	resource.Finalizers = append(resource.Finalizers, v1alpha1.RVRControllerFinalizer)
+	resource.Spec.Peers = []v1alpha1.DRBDResourcePeer{{
+		Name: "peer-1", NodeID: 1, Paths: []v1alpha1.DRBDResourcePath{{
+			SystemNetworkName: "storage",
+			Address:           v1alpha1.DRBDAddress{IPv4: "192.0.2.2", Port: 7000},
+		}},
+	}}
+	g.Expect(cl.Update(ctx, resource)).To(Succeed())
+	g.Expect(cl.Delete(ctx, nns)).To(Succeed())
+	g.Expect(cl.Delete(ctx, resource)).To(Succeed())
+	_, err = r.Reconcile(ctx, DRBDReconcileRequest{Name: resource.Name})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(resource), resource)).To(Succeed())
+	g.Expect(resource.DeletionTimestamp).NotTo(BeNil())
+	g.Expect(resource.Status.Addresses).To(HaveLen(1))
+	condition := meta.FindStatusCondition(resource.Status.Conditions, v1alpha1.DRBDResourceCondConfiguredType)
+	g.Expect(condition).NotTo(BeNil())
+	g.Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+
+	resource.Spec.Peers[0].Paths[0].SystemNetworkName = "removed"
+	g.Expect(cl.Update(ctx, resource)).To(Succeed())
+	_, err = r.Reconcile(ctx, DRBDReconcileRequest{Name: resource.Name})
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(resource), resource)).To(Succeed())
+	condition = meta.FindStatusCondition(resource.Status.Conditions, v1alpha1.DRBDResourceCondConfiguredType)
+	g.Expect(condition).NotTo(BeNil())
+	g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(condition.Reason).To(Equal(v1alpha1.DRBDResourceCondConfiguredReasonSystemNetworkAddressUnavailable))
+}
+
+func TestRecoverTerminatingSDNAddresses(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	g.Expect(sdn.AddToScheme(scheme)).To(Succeed())
+	nns := &sdn.NodeNetworkStatus{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}
+	nns.Status.Addresses = []sdn.NodeNetworkStatusAddress{{
+		Type: sdn.NodeNetworkStatusAddressTypeSystemNetworkIP, SystemNetworkName: "storage", Address: "192.0.2.2",
+	}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nns).Build()
+	r := &Reconciler{cl: cl, nodeName: "node-a", sdnAvailable: true}
+	now := metav1.Now()
+	resource := &v1alpha1.DRBDResource{ObjectMeta: metav1.ObjectMeta{
+		DeletionTimestamp: &now, Finalizers: []string{v1alpha1.AgentFinalizer, v1alpha1.RVRControllerFinalizer},
+	}}
+	storage := v1alpha1.DRBDResourceAddressStatus{SystemNetworkName: "storage", Address: v1alpha1.DRBDAddress{IPv4: "192.0.2.2", Port: 7002}}
+	internal := v1alpha1.DRBDResourceAddressStatus{SystemNetworkName: "Internal", Address: v1alpha1.DRBDAddress{IPv4: "192.0.2.1", Port: 7001}}
+	resource.Spec.SystemNetworks = []string{"storage"}
+	for _, partial := range []bool{false, true} {
+		if partial {
+			resource.Spec.SystemNetworks = append(resource.Spec.SystemNetworks, "Internal")
+			resource.Status.Addresses = []v1alpha1.DRBDResourceAddressStatus{internal}
+		}
+		snapshot := r.getNetworkSnapshot(ctx, resource)
+		g.Expect(snapshot.err).NotTo(HaveOccurred())
+		g.Expect(ensureAddresses(ctx, resource, &corev1.Node{}, ExistingPorts{"192.0.2.2": 7002}, nil, snapshot).Error()).NotTo(HaveOccurred())
+		if partial {
+			g.Expect(resource.Status.Addresses).To(ConsistOf(internal, storage))
+		} else {
+			g.Expect(resource.Status.Addresses).To(ConsistOf(storage))
 		}
 	}
 }

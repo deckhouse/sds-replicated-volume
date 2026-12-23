@@ -254,10 +254,17 @@ func (r *Reconciler) reconcileDRBDR(
 	var targetActions DRBDActions
 	if aErr == nil && secretErr == nil {
 		iState := computeIntendedDRBDState(drbdr, intendedDisk, upAndNotInCleanup)
+		if upAndNotInCleanup && !maintenanceMode {
+			if err := missingLocalEndpoint(iState); err != nil {
+				addrPortErr = errors.Join(addrPortErr, ConfiguredReasonError(err, v1alpha1.DRBDResourceCondConfiguredReasonSystemNetworkAddressUnavailable))
+			}
+		}
 		targetActions = computeTargetDRBDActions(iState, aState)
 	}
 	refreshNeeded, drbdErr := convergeDRBDState(rf.Ctx(), targetActions, maintenanceMode)
-	drbdErr = ensureLocalPortConflictResolved(rf.Ctx(), drbdr, drbdErr, r.portRegistry.Allocate)
+	if !isInDeletion(drbdr) {
+		drbdErr = ensureLocalPortConflictResolved(rf.Ctx(), drbdr, drbdErr, r.portRegistry.Allocate)
+	}
 
 	var aErr2 error
 	if refreshNeeded {
@@ -751,7 +758,11 @@ func (r *Reconciler) reconcileAddresses(
 		ensureAddresses(rf.Ctx(), drbdr, node, existingPorts, r.portRegistry.Allocate, snapshot).Error(),
 		v1alpha1.DRBDResourceCondConfiguredReasonPortAllocationFailed,
 	)
-	portErr = errors.Join(portErr, snapshot.err)
+	// During deletion SDN is only a fallback to recover lost reservations.
+	// An unresolved peer path is reported by missingLocalEndpoint instead.
+	if !isInDeletion(drbdr) {
+		portErr = errors.Join(portErr, snapshot.err)
+	}
 
 	if !equality.Semantic.DeepEqual(base.Status.Addresses, drbdr.Status.Addresses) {
 		if err := r.patchDRBDRStatus(rf.Ctx(), drbdr, base, true); err != nil {

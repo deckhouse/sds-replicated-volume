@@ -20,11 +20,82 @@ import (
 	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
 	"github.com/deckhouse/sds-replicated-volume/images/agent/pkg/drbdutils"
 )
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestDeletionKeepsPublishedAddress(t *testing.T) {
+	now := metav1.Now()
+	d := &v1alpha1.DRBDResource{}
+	d.DeletionTimestamp = &now
+	d.Spec.State = v1alpha1.DRBDResourceStateUp
+	d.Spec.SystemNetworks = []string{"Internal"}
+	addr := v1alpha1.DRBDResourceAddressStatus{
+		SystemNetworkName: "Internal",
+		Address:           v1alpha1.DRBDAddress{IPv4: "192.0.2.2", Port: 7001},
+	}
+	d.Status.Addresses = []v1alpha1.DRBDResourceAddressStatus{addr}
+	for _, finalizers := range [][]string{{v1alpha1.AgentFinalizer, v1alpha1.RVRControllerFinalizer}, {v1alpha1.AgentFinalizer}} {
+		d.Finalizers = finalizers
+		if err := ensureAddresses(t.Context(), d, &corev1.Node{}, ExistingPorts{"192.0.2.2": 7001}, nil, networkSnapshot{}).Error(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(d.Status.Addresses, []v1alpha1.DRBDResourceAddressStatus{addr}) {
+			t.Fatalf("lost published endpoint before teardown, finalizers=%v", finalizers)
+		}
+	}
+	d.Finalizers = []string{v1alpha1.AgentFinalizer, v1alpha1.RVRControllerFinalizer}
+	node := &corev1.Node{}
+	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: addr.Address.IPv4}}
+	d.Status.Addresses = nil
+	if err := ensureAddresses(t.Context(), d, node, nil, nil, networkSnapshot{}).Error(); err != nil || len(d.Status.Addresses) != 0 {
+		t.Fatalf("must not acquire a new port on deletion: %v, %v", d.Status.Addresses, err)
+	}
+	if err := ensureAddresses(t.Context(), d, node, ExistingPorts{addr.Address.IPv4: addr.Address.Port}, nil, networkSnapshot{}).Error(); err != nil || !slices.Equal(d.Status.Addresses, []v1alpha1.DRBDResourceAddressStatus{addr}) {
+		t.Fatalf("failed to recover the existing path: %v, %v", d.Status.Addresses, err)
+	}
+}
+
+func TestDeletingResourceWithoutLocalAddress(t *testing.T) {
+	now := metav1.Now()
+	d := &v1alpha1.DRBDResource{}
+	d.Name = "deleting"
+	d.DeletionTimestamp = &now
+	d.Finalizers = []string{v1alpha1.AgentFinalizer, v1alpha1.RVRControllerFinalizer}
+	d.Spec.State = v1alpha1.DRBDResourceStateUp
+	d.Spec.Peers = []v1alpha1.DRBDResourcePeer{{
+		NodeID: 1, Paths: []v1alpha1.DRBDResourcePath{{
+			SystemNetworkName: "Internal",
+			Address:           v1alpha1.DRBDAddress{IPv4: "192.0.2.1", Port: 7000},
+		}},
+	}}
+	actual := &actualState{status: &drbdutils.Resource{Name: "sdsrv-deleting"}}
+	actions := func() DRBDActions {
+		return computeTargetDRBDActions(computeIntendedDRBDState(d, "", isUpAndNotInCleanup(d)), actual)
+	}
+	for _, local := range [][]v1alpha1.DRBDResourceAddressStatus{
+		nil,
+		{{SystemNetworkName: "Internal", Address: v1alpha1.DRBDAddress{IPv4: "192.0.2.2"}}},
+		{{SystemNetworkName: "Internal", Address: v1alpha1.DRBDAddress{Port: 7001}}},
+	} {
+		d.Status.Addresses = local
+		for _, action := range actions() {
+			switch action.(type) {
+			case NewPeerAction, NewPathAction, ConnectAction, DelPathAction, DisconnectAction, DownAction:
+				t.Errorf("unexpected action without local address: %v", action)
+			}
+		}
+	}
+	d.Finalizers = []string{v1alpha1.AgentFinalizer}
+	if !slices.ContainsFunc(actions(), func(a DRBDAction) bool { _, ok := a.(DownAction); return ok }) {
+		t.Fatal("missing addresses must not block final cleanup")
+	}
+}
 
 // TestComputeDiskActions_DetachDrivenByIntendedDisk pins the invariant the LLV
 // deletion fix relies on: a detach is emitted only when the intended disk
@@ -75,6 +146,20 @@ func TestComputeDiskActions_DetachDrivenByIntendedDisk(t *testing.T) {
 	diskful := &v1alpha1.DRBDResource{Spec: v1alpha1.DRBDResourceSpec{Type: v1alpha1.DRBDResourceTypeDiskful}}
 	diskless := &v1alpha1.DRBDResource{Spec: v1alpha1.DRBDResourceSpec{Type: v1alpha1.DRBDResourceTypeDiskless}}
 	minor := uint(1000)
+
+	t.Run("missing network does not block a requested diskless retype", func(t *testing.T) {
+		d := diskless.DeepCopy()
+		d.Spec.Peers = []v1alpha1.DRBDResourcePeer{{
+			NodeID: 1, Paths: []v1alpha1.DRBDResourcePath{{
+				SystemNetworkName: "storage",
+				Address:           v1alpha1.DRBDAddress{IPv4: "192.0.2.1", Port: 7000},
+			}},
+		}}
+		actions := computeTargetDRBDActions(computeIntendedDRBDState(d, "", true), attached())
+		if a, ok := detachAction(actions); !ok || !a.IntentionalDiskless {
+			t.Fatalf("missing intentional detach: %v", actions)
+		}
+	})
 
 	t.Run("intended disk equals attached - no detach", func(t *testing.T) {
 		iState := computeIntendedDRBDState(diskful, backingDisk, true)

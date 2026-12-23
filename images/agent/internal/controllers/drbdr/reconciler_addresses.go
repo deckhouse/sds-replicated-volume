@@ -69,11 +69,7 @@ type IntendedPort struct {
 // and the Node's addresses. It returns the networks and IPs that should be used,
 // ignoring ports.
 func computeIntendedIPs(drbdr *v1alpha1.DRBDResource, node *corev1.Node, snapshot networkSnapshot) []IntendedIP {
-	// No addresses for resources being torn down. Clearing them is also what
-	// keeps a doomed resource from taking a port it will never use: with no
-	// addresses left there is nothing to allocate for, so teardown stays
-	// possible on a node whose range is exhausted.
-	if drbdr.Spec.State == v1alpha1.DRBDResourceStateDown || isInDeletion(drbdr) {
+	if drbdr.Spec.State == v1alpha1.DRBDResourceStateDown || isInCleanup(drbdr) {
 		return nil
 	}
 
@@ -233,8 +229,30 @@ func ensureAddresses(
 	ef := flow.BeginEnsure(ctx, "ensure-addresses")
 	defer ef.OnEnd(&outcome)
 
-	// Compute and apply IPs
+	// A foreign finalizer may keep the resource serving for the entire
+	// membership transition. Keep its reservation through down; deletion
+	// of the object releases it. Recover missing status only from live paths.
 	intendedIPs := computeIntendedIPs(drbdr, node, snapshot)
+	if isInDeletion(drbdr) {
+		published := make(map[string]bool, len(drbdr.Status.Addresses))
+		for _, addr := range drbdr.Status.Addresses {
+			published[addr.SystemNetworkName] = true
+		}
+		for _, ip := range intendedIPs {
+			port := existingPorts[ip.IPv4]
+			if published[ip.SystemNetworkName] || port == 0 {
+				continue
+			}
+			drbdr.Status.Addresses = append(drbdr.Status.Addresses, v1alpha1.DRBDResourceAddressStatus{
+				SystemNetworkName: ip.SystemNetworkName,
+				Address:           v1alpha1.DRBDAddress{IPv4: ip.IPv4, Port: port},
+			})
+			published[ip.SystemNetworkName] = true
+		}
+		return ef.Ok()
+	}
+
+	// Compute and apply IPs
 	applyIPs(drbdr, intendedIPs)
 
 	// Compute and apply ports
