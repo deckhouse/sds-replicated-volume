@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/sds-replicated-volume/api/v1alpha1"
@@ -64,7 +65,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "non-existent-node"},
@@ -86,7 +87,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -98,6 +99,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
+			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
 		})
 
 		It("removes label from node that has no DRBD and is not in any RSP eligibleNodes", func() {
@@ -114,7 +116,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -126,6 +128,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
+			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
 		})
 
 		It("adds label to node that has DRBDResource", func() {
@@ -144,7 +147,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbdResource),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -156,6 +159,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("adds label to node that is in RSP eligibleNodes", func() {
@@ -178,7 +182,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, rsp),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -190,6 +194,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("does not patch node that is already in sync (has label, has DRBD)", func() {
@@ -197,7 +202,8 @@ var _ = Describe("Reconciler", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "node-1",
 					Labels: map[string]string{
-						v1alpha1.AgentNodeLabelKey: "",
+						v1alpha1.AgentNodeLabelKey:       "",
+						v1alpha1.DRBDVersionNodeLabelKey: "test-drbd-version",
 					},
 				},
 			}
@@ -210,7 +216,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbdResource),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -222,6 +228,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("does not patch node that is already in sync (has label, in RSP)", func() {
@@ -229,7 +236,8 @@ var _ = Describe("Reconciler", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "node-1",
 					Labels: map[string]string{
-						v1alpha1.AgentNodeLabelKey: "",
+						v1alpha1.AgentNodeLabelKey:       "",
+						v1alpha1.DRBDVersionNodeLabelKey: "test-drbd-version",
 					},
 				},
 			}
@@ -246,7 +254,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, rsp),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -258,6 +266,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("keeps label on node with DRBD even when not in any RSP", func() {
@@ -279,7 +288,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbdResource),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -291,6 +300,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("removes label once node is removed from RSP and has no DRBD", func() {
@@ -316,7 +326,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, rsp),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -328,6 +338,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
+			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
 		})
 
 		It("adds label when node is in multiple RSPs", func() {
@@ -358,7 +369,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, rsp1, rsp2),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -370,6 +381,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("adds label when node has multiple DRBDResources", func() {
@@ -392,7 +404,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbd1, drbd2),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -404,6 +416,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("handles node with both DRBD and RSP eligibility", func() {
@@ -430,7 +443,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbdResource, rsp),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -442,6 +455,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("corrects legacy non-empty label value to empty string", func() {
@@ -464,7 +478,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, drbdResource),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -476,6 +490,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(updatedNode.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
 		})
 
 		It("removes legacy non-empty label when node should not have label", func() {
@@ -492,7 +507,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
 				NamespacedName: client.ObjectKey{Name: "node-1"},
@@ -504,6 +519,7 @@ var _ = Describe("Reconciler", func() {
 			var updatedNode corev1.Node
 			Expect(cl.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &updatedNode)).To(Succeed())
 			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
+			Expect(updatedNode.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
 		})
 
 		It("only affects the reconciled node, not others", func() {
@@ -533,7 +549,7 @@ var _ = Describe("Reconciler", func() {
 					fake.NewClientBuilder().WithScheme(scheme).WithObjects(node1, node2, rsp),
 				),
 			).Build()
-			rec = NewReconciler(cl, nonMatchingDataNodeSelector)
+			rec = NewReconciler(cl, nonMatchingDataNodeSelector, "test-drbd-version")
 
 			// Reconcile only node-1
 			result, err := rec.Reconcile(context.Background(), reconcile.Request{
@@ -585,7 +601,7 @@ var _ = Describe("Reconciler", func() {
 					Labels: map[string]string{"node-role.deckhouse.io/storage": ""},
 				},
 			})
-			rec = NewReconciler(cl, dataNodeSelector)
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
@@ -601,7 +617,7 @@ var _ = Describe("Reconciler", func() {
 					},
 				},
 			})
-			rec = NewReconciler(cl, dataNodeSelector)
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
@@ -617,7 +633,7 @@ var _ = Describe("Reconciler", func() {
 					},
 				},
 			})
-			rec = NewReconciler(cl, dataNodeSelector)
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
@@ -636,7 +652,7 @@ var _ = Describe("Reconciler", func() {
 					Spec:       v1alpha1.DRBDResourceSpec{NodeName: "node-1"},
 				},
 			)
-			rec = NewReconciler(cl, dataNodeSelector)
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
@@ -649,7 +665,7 @@ var _ = Describe("Reconciler", func() {
 					Labels: map[string]string{v1alpha1.AgentNodeLabelKey: ""},
 				},
 			})
-			rec = NewReconciler(cl, dataNodeSelector)
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
@@ -659,10 +675,102 @@ var _ = Describe("Reconciler", func() {
 			cl = buildClient(&corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
 			})
-			rec = NewReconciler(cl, nil)
+			rec = NewReconciler(cl, nil, "test-drbd-version")
 
 			node := reconcileNode()
 			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+		})
+
+		It("sets and fixes the DRBD version label with the agent label", func() {
+			cl = buildClient(&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "node-1",
+					Labels: map[string]string{
+						v1alpha1.AgentNodeLabelKey:       "",
+						v1alpha1.DRBDVersionNodeLabelKey: "wrong",
+					},
+				},
+			})
+			rec = NewReconciler(cl, nil, "test-drbd-version")
+
+			node := reconcileNode()
+			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.AgentNodeLabelKey, ""))
+			Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
+		})
+
+		It("removes both managed labels when the agent label is no longer needed", func() {
+			cl = buildClient(&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "node-1",
+					Labels: map[string]string{
+						v1alpha1.AgentNodeLabelKey:       "",
+						v1alpha1.DRBDVersionNodeLabelKey: "test-drbd-version",
+					},
+				},
+			})
+			rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
+
+			node := reconcileNode()
+			Expect(node.Labels).NotTo(HaveKey(v1alpha1.AgentNodeLabelKey))
+			Expect(node.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
+		})
+
+		Context("node writes", func() {
+			var patches int
+
+			buildCountingClient := func(node *corev1.Node) client.WithWatch {
+				patches = 0
+				return testhelpers.WithDRBDResourceByNodeNameIndex(
+					testhelpers.WithRSPByEligibleNodeNameIndex(
+						fake.NewClientBuilder().WithScheme(scheme).WithObjects(node).
+							WithInterceptorFuncs(interceptor.Funcs{
+								Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+									patches++
+									return c.Patch(ctx, obj, patch, opts...)
+								},
+							}),
+					),
+				).Build()
+			}
+
+			nodeWith := func(nodeLabels map[string]string) *corev1.Node {
+				return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: nodeLabels}}
+			}
+
+			It("does not patch a node that carries both labels with the right values", func() {
+				cl = buildCountingClient(nodeWith(map[string]string{
+					v1alpha1.AgentNodeLabelKey:       "",
+					v1alpha1.DRBDVersionNodeLabelKey: "test-drbd-version",
+				}))
+				rec = NewReconciler(cl, nil, "test-drbd-version")
+
+				reconcileNode()
+				Expect(patches).To(BeZero())
+			})
+
+			It("adds a missing DRBD version label once", func() {
+				cl = buildCountingClient(nodeWith(map[string]string{v1alpha1.AgentNodeLabelKey: ""}))
+				rec = NewReconciler(cl, nil, "test-drbd-version")
+
+				node := reconcileNode()
+				Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.DRBDVersionNodeLabelKey, "test-drbd-version"))
+				Expect(patches).To(Equal(1))
+
+				reconcileNode()
+				Expect(patches).To(Equal(1))
+			})
+
+			It("removes a DRBD version label left without the agent label once", func() {
+				cl = buildCountingClient(nodeWith(map[string]string{v1alpha1.DRBDVersionNodeLabelKey: "test-drbd-version"}))
+				rec = NewReconciler(cl, dataNodeSelector, "test-drbd-version")
+
+				node := reconcileNode()
+				Expect(node.Labels).NotTo(HaveKey(v1alpha1.DRBDVersionNodeLabelKey))
+				Expect(patches).To(Equal(1))
+
+				reconcileNode()
+				Expect(patches).To(Equal(1))
+			})
 		})
 	})
 })

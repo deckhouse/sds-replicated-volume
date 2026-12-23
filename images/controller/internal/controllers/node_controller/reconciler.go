@@ -18,6 +18,7 @@ package nodecontroller
 
 import (
 	"context"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,25 +42,27 @@ type Reconciler struct {
 	// dataNodeSelector is the module-wide data-node selector (dataNodes.nodeSelector).
 	// Nodes matching it get the agent label unconditionally, which bootstraps the agent
 	// (and the sds-node-configurator agent) on a clean cluster before any RSP exists.
-	dataNodeSelector labels.Selector
+	dataNodeSelector     labels.Selector
+	drbdVersion          string
+	rawPatchSetLabels    []byte
+	rawPatchRemoveLabels []byte
 }
 
 var _ reconcile.Reconciler = (*Reconciler)(nil)
 
-// Pre-computed raw merge patch payloads for setting/removing the agent node label.
+// Pre-computed raw merge patch payloads for setting/removing both managed node labels.
 // Using raw patches avoids fetching the full Node, DeepCopy, and expensive JSON merge patch
 // diff computation. Each payload is a trivially small, deterministic JSON document.
-var (
-	rawPatchSetAgentLabel    = []byte(`{"metadata":{"labels":{"` + v1alpha1.AgentNodeLabelKey + `":""}}}`)
-	rawPatchRemoveAgentLabel = []byte(`{"metadata":{"labels":{"` + v1alpha1.AgentNodeLabelKey + `":null}}}`)
-)
-
 // NewReconciler creates a Reconciler.
 // dataNodeSelector is a validated label set; a nil/empty set matches all nodes.
-func NewReconciler(cl client.Client, dataNodeSelector labels.Set) *Reconciler {
+func NewReconciler(cl client.Client, dataNodeSelector labels.Set, drbdVersion string) *Reconciler {
 	return &Reconciler{
 		cl:               cl,
 		dataNodeSelector: labels.SelectorFromValidatedSet(dataNodeSelector),
+		drbdVersion:      drbdVersion,
+		rawPatchSetLabels: []byte(fmt.Sprintf(`{"metadata":{"labels":{"%s":"","%s":%q}}}`,
+			v1alpha1.AgentNodeLabelKey, v1alpha1.DRBDVersionNodeLabelKey, drbdVersion)),
+		rawPatchRemoveLabels: []byte(`{"metadata":{"labels":{"` + v1alpha1.AgentNodeLabelKey + `":null,"` + v1alpha1.DRBDVersionNodeLabelKey + `":null}}}`),
 	}
 }
 
@@ -117,7 +120,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Check if node is already in sync:
 	// - should have label AND label present with correct (empty) value, OR
 	// - should not have label AND label absent.
-	isInSync := (shouldHaveLabel && presence.labelValueCorrect) || (!shouldHaveLabel && !presence.hasLabel)
+	isInSync := (shouldHaveLabel && presence.labelValueCorrect && presence.drbdLabelValueCorrect) ||
+		(!shouldHaveLabel && !presence.hasLabel && !presence.hasDRBDLabel)
 	if isInSync {
 		return rf.Done().ToCtrl()
 	}
@@ -129,9 +133,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// so optimistic lock would cause constant 409 Conflict errors.
 	var node corev1.Node
 	node.Name = nodeName
-	patch := rawPatchRemoveAgentLabel
+	patch := r.rawPatchRemoveLabels
 	if shouldHaveLabel {
-		patch = rawPatchSetAgentLabel
+		patch = r.rawPatchSetLabels
 	}
 	if err := r.cl.Patch(rf.Ctx(), &node, client.RawPatch(types.MergePatchType, patch)); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -152,7 +156,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 type nodeAgentLabelPresence struct {
 	exists                  bool
 	hasLabel                bool
+	hasDRBDLabel            bool
 	labelValueCorrect       bool
+	drbdLabelValueCorrect   bool
 	matchesDataNodeSelector bool
 }
 
@@ -174,7 +180,9 @@ func (r *Reconciler) getNodeAgentLabelPresence(ctx context.Context, name string)
 	return nodeAgentLabelPresence{
 		exists:                  true,
 		hasLabel:                hasLabel,
+		hasDRBDLabel:            obju.HasLabel(&unsafeNode, v1alpha1.DRBDVersionNodeLabelKey),
 		labelValueCorrect:       hasLabel && unsafeNode.Labels[v1alpha1.AgentNodeLabelKey] == "",
+		drbdLabelValueCorrect:   unsafeNode.Labels[v1alpha1.DRBDVersionNodeLabelKey] == r.drbdVersion,
 		matchesDataNodeSelector: r.dataNodeSelector.Matches(labels.Set(unsafeNode.Labels)),
 	}, nil
 }

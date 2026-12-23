@@ -12,6 +12,7 @@
     (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace")))
     (dict "name" "SCHEDULER_EXTENDER_URL" "value" "https://sds-common-scheduler-extender.d8-sds-node-configurator.svc:8099")
     (dict "name" "DATA_NODE_SELECTOR" "value" (.Values.sdsReplicatedVolume.dataNodes.nodeSelector | toJson))
+    (dict "name" "DRBD_VERSION" "value" .Values.sdsReplicatedVolume.internal.drbdVersion)
     (dict "name" "STORAGE_CLASS_LABEL_IGNORED_PREFIXES" "value" (concat (default (list) .Values.sdsReplicatedVolume.internal.storageClassLabelIgnoredPrefixesSystem) (default (list) .Values.sdsReplicatedVolume.storageClassLabelIgnoredPrefixes) | uniq | toJson))
     (dict "name" "NEW_CONTROL_PLANE" "value" "true")
     (dict "name" "WEBHOOKS_BIND_ADDRESS" "value" ":9443")

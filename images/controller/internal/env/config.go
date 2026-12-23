@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	commonenv "github.com/deckhouse/sds-replicated-volume/lib/go/common/env"
 )
@@ -37,6 +38,7 @@ const (
 	// (sdsReplicatedVolume.dataNodes.nodeSelector) serialized as a JSON object
 	// of string labels. An empty/unset value means "match all nodes".
 	DataNodeSelectorEnvVar = "DATA_NODE_SELECTOR"
+	DRBDVersionEnvVar      = "DRBD_VERSION"
 	// StorageClassLabelIgnoredPrefixesEnvVar holds the label-key prefixes that are
 	// not copied from a ReplicatedStorageClass to its StorageClass, serialized as a
 	// JSON array of strings. An empty/unset value means "copy every label".
@@ -56,6 +58,7 @@ type Config struct {
 	podNamespace         string
 	schedulerExtenderURL string
 	dataNodeSelector     labels.Set
+	drbdVersion          string
 	sdnEnabled           bool
 
 	storageClassLabelIgnoredPrefixes []string
@@ -83,10 +86,13 @@ func (c *Config) DataNodeSelector() labels.Set {
 	return c.dataNodeSelector
 }
 
+func (c *Config) DRBDVersion() string { return c.drbdVersion }
+
 type ConfigProvider interface {
 	PodNamespace() string
 	SchedulerExtenderURL() string
 	DataNodeSelector() labels.Set
+	DRBDVersion() string
 	StorageClassLabelIgnoredPrefixes() []string
 	HealthProbeBindAddress() string
 	MetricsBindAddress() string
@@ -137,6 +143,15 @@ func loadConfig() (*Config, error) {
 		return nil, err
 	}
 	cfg.dataNodeSelector = dataNodeSelector
+
+	cfg.drbdVersion = os.Getenv(DRBDVersionEnvVar)
+	if cfg.drbdVersion == "" {
+		return nil, fmt.Errorf("%w: %s is required", commonenv.ErrInvalidConfig, DRBDVersionEnvVar)
+	}
+	if errs := validation.IsValidLabelValue(cfg.drbdVersion); len(errs) > 0 {
+		return nil, fmt.Errorf("%w: %s is not a valid label value: %s",
+			commonenv.ErrInvalidConfig, DRBDVersionEnvVar, strings.Join(errs, "; "))
+	}
 
 	ignoredPrefixes, err := parseStorageClassLabelIgnoredPrefixes(os.Getenv(StorageClassLabelIgnoredPrefixesEnvVar))
 	if err != nil {

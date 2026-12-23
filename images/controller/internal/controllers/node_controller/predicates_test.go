@@ -611,3 +611,26 @@ var _ = Describe("drbdResourcePredicates", func() {
 		})
 	})
 })
+
+var _ = Describe("DRBDVersionNodeLabelKey updates", func() {
+	It("returns true when the DRBD version label is changed or removed", func() {
+		predicates := nodePredicates(nil)
+		oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name: "node-1", Labels: map[string]string{
+				v1alpha1.AgentNodeLabelKey:       "",
+				v1alpha1.DRBDVersionNodeLabelKey: "old",
+			},
+		}}
+		newNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name: "node-1", Labels: map[string]string{
+				v1alpha1.AgentNodeLabelKey: "",
+			},
+		}}
+		event := event.TypedUpdateEvent[client.Object]{ObjectOld: oldNode, ObjectNew: newNode}
+		for _, p := range predicates {
+			if fp, ok := p.(predicate.TypedFuncs[client.Object]); ok && fp.UpdateFunc != nil {
+				Expect(fp.UpdateFunc(event)).To(BeTrue())
+			}
+		}
+	})
+})

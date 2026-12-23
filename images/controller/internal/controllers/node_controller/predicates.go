@@ -28,7 +28,7 @@ import (
 // nodePredicates returns predicates for Node events.
 // Reacts to:
 //   - Create: always
-//   - Update: only if AgentNodeLabelKey presence/absence/value changed,
+//   - Update: only if AgentNodeLabelKey or DRBDVersionNodeLabelKey presence/absence/value changed,
 //     or the node started/stopped matching the data-node selector
 //   - Delete: never
 //
@@ -44,6 +44,12 @@ func nodePredicates(dataNodeSelector labels.Set) []predicate.Predicate {
 				// React if AgentNodeLabelKey presence, absence, or value changed.
 				oldVal, oldHas := oldLabels[v1alpha1.AgentNodeLabelKey]
 				newVal, newHas := newLabels[v1alpha1.AgentNodeLabelKey]
+				if oldHas != newHas || oldVal != newVal {
+					return true
+				}
+
+				oldVal, oldHas = oldLabels[v1alpha1.DRBDVersionNodeLabelKey]
+				newVal, newHas = newLabels[v1alpha1.DRBDVersionNodeLabelKey]
 				if oldHas != newHas || oldVal != newVal {
 					return true
 				}

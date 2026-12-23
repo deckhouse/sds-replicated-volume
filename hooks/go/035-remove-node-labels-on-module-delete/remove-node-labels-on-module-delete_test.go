@@ -40,6 +40,8 @@ func TestOwnsNodeLabel(t *testing.T) {
 	}{
 		{prefix + "node", "", true},
 		{prefix + "node", "manual", false},
+		{prefix + "drbd", "9.2.19-flant.22", true},
+		{prefix + "drbd", "", true},
 		{prefix + "hostname", "worker", true},
 		{prefix + "hostname", "custom", false},
 		{"topology.sds-replicated-volume-csi/node", "worker", true},

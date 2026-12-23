@@ -31,6 +31,11 @@ const (
 	// AgentNodeLabelKey is the label key for selecting nodes where the agent should run.
 	AgentNodeLabelKey = "storage.deckhouse.io/sds-replicated-volume-node"
 
+	// DRBDVersionNodeLabelKey is the cross-module contract: storage-foundation's
+	// NodeExtensionRequest selects nodes by this label to install the DRBD version
+	// required by the new control plane.
+	DRBDVersionNodeLabelKey = "storage.deckhouse.io/sds-replicated-volume-drbd"
+
 	// ManagedByLabelKey is the label key set on managed resources (StorageClass, etc.).
 	ManagedByLabelKey = "storage.deckhouse.io/managed-by"
 	// ManagedByLabelValue is the value for ManagedByLabelKey.

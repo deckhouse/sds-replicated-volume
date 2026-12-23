@@ -52,6 +52,7 @@ var _ = Describe("SDN_ENABLED", func() {
 	It("defaults off, enables explicitly, and rejects malformed values", func() {
 		GinkgoT().Setenv(PodNamespaceEnvVar, "test")
 		GinkgoT().Setenv(SchedulerExtenderURLEnvVar, "http://scheduler")
+		GinkgoT().Setenv(DRBDVersionEnvVar, "9.2.19-flant.22")
 		GinkgoT().Setenv(SDNEnabledEnvVar, "")
 		cfg, err := loadConfig()
 		Expect(err).NotTo(HaveOccurred())
@@ -63,5 +64,24 @@ var _ = Describe("SDN_ENABLED", func() {
 		GinkgoT().Setenv(SDNEnabledEnvVar, "bad")
 		_, err = loadConfig()
 		Expect(err).To(MatchError(ContainSubstring(SDNEnabledEnvVar)))
+	})
+})
+
+var _ = Describe("DRBD_VERSION", func() {
+	It("is required and must be a valid label value", func() {
+		GinkgoT().Setenv(PodNamespaceEnvVar, "test")
+		GinkgoT().Setenv(SchedulerExtenderURLEnvVar, "http://scheduler")
+		GinkgoT().Setenv(DRBDVersionEnvVar, "")
+		_, err := loadConfig()
+		Expect(err).To(MatchError(ContainSubstring(DRBDVersionEnvVar)))
+
+		GinkgoT().Setenv(DRBDVersionEnvVar, "9.2.19-flant.22")
+		cfg, err := loadConfig()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.DRBDVersion()).To(Equal("9.2.19-flant.22"))
+
+		GinkgoT().Setenv(DRBDVersionEnvVar, "invalid version")
+		_, err = loadConfig()
+		Expect(err).To(MatchError(ContainSubstring(DRBDVersionEnvVar)))
 	})
 })

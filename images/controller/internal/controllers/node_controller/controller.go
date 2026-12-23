@@ -43,10 +43,11 @@ func BuildController(mgr manager.Manager) error {
 		return err
 	}
 	dataNodeSelector := cfg.DataNodeSelector()
+	drbdVersion := cfg.DRBDVersion()
 
 	cl := mgr.GetClient()
 
-	rec := NewReconciler(cl, dataNodeSelector)
+	rec := NewReconciler(cl, dataNodeSelector, drbdVersion)
 
 	return builder.ControllerManagedBy(mgr).
 		Named(NodeControllerName).

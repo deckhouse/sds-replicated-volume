@@ -36,6 +36,7 @@ var _ = registry.RegisterFunc(&pkg.HookConfig{
 
 var nodeLabels = modulehooks.NodeLabels{
 	"storage.deckhouse.io/sds-replicated-volume-node": "",
+	"storage.deckhouse.io/sds-replicated-volume-drbd": "",
 }
 
 // agentNodeLabel is the label of this module that schedules the
@@ -80,6 +81,9 @@ func keepAgentLabelWhereLVMVolumeGroupsRemain(withLVG map[string]bool, logger pk
 }
 
 func ownsNodeLabel(nodeName, key, value string) bool {
+	if key == "storage.deckhouse.io/sds-replicated-volume-drbd" {
+		return true
+	}
 	if key == "topology.sds-replicated-volume-csi/node" {
 		return value == nodeName
 	}
