@@ -7,6 +7,7 @@ highlights: []
 # Optional sections — delete rather than leave empty.
 # new_features: []
 improvements:
+  - "In the new control plane, the CSI node Pods no longer use the host network and no longer take port 4268 on the nodes. Prometheus collects their metrics from the Pod addresses."
   - "In the new control plane, the agent Pods no longer listen on ports 4269 and 4274 of the nodes: the loopback endpoints use ports 4215 and 4273, which the metrics already take."
 # fixes: []
 # security: []

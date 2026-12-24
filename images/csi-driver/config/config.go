@@ -38,11 +38,8 @@ type Options struct {
 	Loglevel               logger.Verbosity
 	HealthProbeBindAddress string
 	// MetricsBindAddress is where the CSI operation metrics are served, taken from
-	// METRICS_BIND_ADDRESS. Empty means no endpoint: this binary runs both in the CSI
-	// controller Deployment, which is on the pod network, and in the CSI node
-	// DaemonSet, which is hostNetwork -- where a bound port is a node-level resource
-	// and needs an entry in the Deckhouse port registry. The chart sets it only where
-	// that holds.
+	// METRICS_BIND_ADDRESS. Empty means no metrics endpoint. The CSI controller
+	// Deployment and the CSI node DaemonSet both run in the Pod network.
 	MetricsBindAddress string
 	CsiAddress         string
 	DriverName         string

@@ -41,13 +41,11 @@ properties:
 
       csiNodeMetricsPort:
         type: integer
-        default: 4268
+        default: 8080
         description: |
-          The port the CSI node serves its operation metrics on. The DaemonSet is
-          hostNetwork, so this is a node-level port and is registered in the Deckhouse
-          port reference; it must not be changed to an unregistered number.
+          The port the CSI node serves its operation metrics on, in the Pod network.
 
-          The driver serves it over HTTPS on the node address and checks every scrape for
+          The driver serves it over HTTPS on the Pod address and checks every scrape for
           "get" on daemonsets/prometheus-metrics for csi-node. What is
           on it is sds_replicated_volume_csi_operations_total and
           sds_replicated_volume_csi_operation_duration_seconds for the node calls:

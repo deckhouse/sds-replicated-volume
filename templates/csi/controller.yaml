@@ -360,6 +360,7 @@ storage.deckhouse.io/sds-replicated-volume-node: ""
 {{- $_ := set $csiNodeConfig "customNodeSelector" (include "csi_custom_node_selector" . | fromYaml) }}
 {{- $_ := set $csiNodeConfig "forceCsiNodeAndStaticNodesDepoloy" true }}
 {{- $_ := set $csiNodeConfig "additionalNodePorts" (include "csi_node_metrics_ports" . | fromYamlArray) }}
+{{- $_ := set $csiNodeConfig "csiNodeHostNetwork" "false" }}
 {{- $_ := set $csiNodeConfig "securityPolicyExceptionEnabled" true }}
 
 {{- include "helm_lib_csi_node_manifests" (list . $csiNodeConfig) }}
