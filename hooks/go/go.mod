@@ -3,7 +3,7 @@ module github.com/deckhouse/sds-replicated-volume/hooks/go
 go 1.27.5
 
 require (
-	github.com/deckhouse/sds-common-lib v0.32.2
+	github.com/deckhouse/sds-common-lib v0.32.3
 	github.com/cloudflare/cfssl v1.7.2
 	github.com/deckhouse/deckhouse/pkg/log v0.3.0
 	github.com/deckhouse/module-sdk v0.14.2
