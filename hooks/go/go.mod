@@ -7,7 +7,7 @@ require (
 	github.com/cloudflare/cfssl v1.7.2
 	github.com/deckhouse/deckhouse/pkg/log v0.3.0
 	github.com/deckhouse/module-sdk v0.14.2
-	github.com/kubernetes-csi/external-snapshotter/client/v8 v8.2.0
+	github.com/kubernetes-csi/external-snapshotter/client/v8 v8.7.0
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
 	k8s.io/apimachinery v0.37.4
