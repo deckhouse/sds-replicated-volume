@@ -9,7 +9,7 @@ require (
 	github.com/deckhouse/sds-replicated-volume/lib/go/common v0.0.0-00010101000000-000000000000
 	github.com/deckhouse/sdn/api v0.10.0
 	github.com/onsi/ginkgo/v2 v2.40.4
-	github.com/onsi/gomega v1.47.4
+	github.com/onsi/gomega v1.47.5
 	github.com/slok/kubewebhook/v2 v2.7.0
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
