@@ -7,7 +7,7 @@ require (
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/zapr v1.3.0
 	github.com/pilebones/go-udev v0.10.0
-	go.uber.org/zap v1.27.1
+	go.uber.org/zap v1.28.0
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
