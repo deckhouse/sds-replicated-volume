@@ -12,7 +12,7 @@ require (
 	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
 	github.com/deckhouse/sdn/api v0.10.0
 	github.com/go-logr/logr v1.4.4
-	github.com/onsi/ginkgo/v2 v2.40.2
+	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.4
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

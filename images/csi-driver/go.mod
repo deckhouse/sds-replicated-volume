@@ -11,7 +11,7 @@ require (
 	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
 	github.com/golang/protobuf v1.5.4
 	github.com/google/uuid v1.6.0
-	github.com/onsi/ginkgo/v2 v2.40.2
+	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.4
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
