@@ -1,0 +1,15 @@
+date: "2026-12-28"
+
+summary: "In the new control plane, the CSI node and the agent Pods no longer take ports on the nodes, and the system requirements now demand zero packet loss between the nodes."
+
+highlights:
+  - "In the new control plane, the CSI node Pods run in the Pod network and no longer take port 4268 on the nodes."
+  - "In the new control plane, the agent Pods no longer take ports 4269 and 4274 on the nodes."
+  - "The system requirements state that packet loss between the nodes must be 0% for DRBD to work correctly."
+
+improvements:
+  - "In the new control plane, the CSI node Pods no longer use the host network and no longer take port 4268 on the nodes. Prometheus collects their metrics from the Pod addresses. The default of `csiNodeMetricsPort` is now 8080."
+  - "In the new control plane, the agent Pods no longer listen on ports 4269 and 4274 of the nodes: the loopback endpoints use ports 4215 and 4273, which the metrics already take."
+
+docs:
+  - "The system requirements now state that packet loss between the nodes must be 0% for DRBD to work correctly, and the ports of the DRBD replication are listed with the TCP protocol."
