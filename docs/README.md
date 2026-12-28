@@ -26,9 +26,9 @@ The cluster must meet the following requirements (for both single-zone and multi
 - Supported storage modes: `LVM` and `LVMThin`. Differences are described in the [FAQ](./faq.html#when-should-i-use-lvm-and-when-lvmthin).
 - Use stock kernels provided with [supported distributions](/products/kubernetes-platform/documentation/v1/reference/supported_versions.html).
 - Use network infrastructure with a bandwidth of 10 Gbps or higher.
-- For maximum performance, keep network latency between nodes within 0.5–1 ms. Latencies greater than 5 ms cause serious performance issues.
+- For maximum performance, keep network latency between nodes within 0.5–1 ms. Latencies greater than 5 ms cause serious performance issues. For DRBD to work correctly, packet loss between nodes must be 0%.
 - Do not use another Software Defined Storage (SDS) to provide disks for the `sds-replicated-volume` module.
-- For DRBD replication to work, allow communication between nodes on ports `7000`–`7999` using the UDP protocol. For details, see the table ["Traffic Between Nodes"](/products/kubernetes-platform/documentation/v1/reference/network_interaction.html#traffic-between-nodes). If needed, override the port range with the [`drbdPortRange` setting](./configuration.html#parameters-drbdportrange) by specifying `minPort` and `maxPort`.
+- For DRBD replication to work, allow communication between nodes on ports `7000`–`7999` using the TCP protocol. For details, see the table ["Traffic Between Nodes"](/products/kubernetes-platform/documentation/v1/reference/network_interaction.html#traffic-between-nodes). If needed, override the port range with the [`drbdPortRange` setting](./configuration.html#parameters-drbdportrange) by specifying `minPort` and `maxPort`.
 
   After changing `drbdPortRange`, restart the LINSTOR controller for the new settings to take effect. Existing DRBD resources keep their assigned ports.
 - For Deckhouse Engine nodes, enable the [`storage-foundation`](/modules/storage-foundation/) module: it delivers prebuilt DRBD kernel modules to them. Such nodes are supported only by the new control plane and do not need access to package repositories. For details, see the [FAQ](./faq.html#how-is-drbd-installed-on-deckhouse-engine-nodes).
